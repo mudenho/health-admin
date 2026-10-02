@@ -1,0 +1,11 @@
+.env
+.DS_Store
+node_modules/
+.next/
+__pycache__/
+*.pyc
+coverage.out
+bin/
+research/datasets/private/
+research/ground-truth/private/
+.idea

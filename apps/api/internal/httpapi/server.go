@@ -1,0 +1,240 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"health-admin/apps/api/internal/config"
+	"health-admin/apps/api/internal/intelligence"
+	"health-admin/apps/api/internal/models"
+	"health-admin/apps/api/internal/storage"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+type Server struct {
+	db    *sql.DB
+	store *storage.Store
+	intel *intelligence.Client
+	cfg   config.Config
+}
+
+func New(db *sql.DB, store *storage.Store, intel *intelligence.Client, cfg config.Config) *Server {
+	return &Server{db: db, store: store, intel: intel, cfg: cfg}
+}
+
+func (s *Server) Router() *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Logger(), gin.Recovery())
+	r.Use(func(c *gin.Context) {
+		c.Header("Access-Control-Allow-Origin", "http://localhost:3000")
+		c.Header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Content-Type,Authorization")
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	})
+	r.GET("/health", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
+	v1 := r.Group("/api/v1")
+	v1.POST("/documents", s.uploadDocument)
+	v1.GET("/documents", s.listDocuments)
+	v1.GET("/documents/:id", s.getDocument)
+	v1.GET("/documents/:id/file", s.streamDocument)
+	v1.GET("/documents/:id/content", s.getDocumentContent)
+	v1.DELETE("/documents/:id", s.deleteDocument)
+	return r
+}
+
+func (s *Server) uploadDocument(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, s.cfg.MaxUploadBytes)
+	f, hdr, err := c.Request.FormFile("file")
+	if err != nil {
+		c.JSON(400, gin.H{"error": "file is required or exceeds upload limit"})
+		return
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	if http.DetectContentType(head) != "application/pdf" || !strings.HasPrefix(string(head), "%PDF-") {
+		c.JSON(400, gin.H{"error": "only valid PDF files are accepted"})
+		return
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		c.JSON(500, gin.H{"error": "unable to read upload"})
+		return
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		c.JSON(500, gin.H{"error": "unable to hash upload"})
+		return
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		c.JSON(500, gin.H{"error": "unable to reset upload"})
+		return
+	}
+	id := uuid.NewString()
+	key := fmt.Sprintf("documents/%s/%s", id, filepath.Base(hdr.Filename))
+	if err := s.store.Put(c, key, "application/pdf", f, hdr.Size); err != nil {
+		c.JSON(500, gin.H{"error": "object storage failed"})
+		return
+	}
+	_, err = s.db.ExecContext(c, `INSERT INTO documents (id, original_filename, storage_key, mime_type, file_size, sha256) VALUES (?,?,?,?,?,?)`, id, hdr.Filename, key, "application/pdf", hdr.Size, sum)
+	if err != nil {
+		_ = s.store.Remove(c, key)
+		c.JSON(500, gin.H{"error": "database insert failed"})
+		return
+	}
+	doc, _ := s.fetchDocument(c, id)
+	go s.processDocument(context.Background(), doc)
+	c.JSON(201, doc)
+}
+
+func (s *Server) listDocuments(c *gin.Context) {
+	rows, err := s.db.QueryContext(c, `SELECT id,original_filename,storage_key,mime_type,file_size,sha256,page_count,source_type,processing_status,error_message,created_at,updated_at FROM documents ORDER BY created_at DESC`)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "database query failed"})
+		return
+	}
+	defer rows.Close()
+	docs := []models.Document{}
+	for rows.Next() {
+		var d models.Document
+		if err := rows.Scan(&d.ID, &d.OriginalFilename, &d.StorageKey, &d.MimeType, &d.FileSize, &d.SHA256, &d.PageCount, &d.SourceType, &d.ProcessingStatus, &d.ErrorMessage, &d.CreatedAt, &d.UpdatedAt); err == nil {
+			docs = append(docs, d)
+		}
+	}
+	c.JSON(200, docs)
+}
+func (s *Server) getDocument(c *gin.Context) {
+	d, err := s.fetchDocument(c, c.Param("id"))
+	if err == sql.ErrNoRows {
+		c.JSON(404, gin.H{"error": "document not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "database query failed"})
+		return
+	}
+	c.JSON(200, d)
+}
+func (s *Server) fetchDocument(c *gin.Context, id string) (models.Document, error) {
+	var d models.Document
+	err := s.db.QueryRowContext(c, `SELECT id,original_filename,storage_key,mime_type,file_size,sha256,page_count,source_type,processing_status,error_message,created_at,updated_at FROM documents WHERE id=?`, id).Scan(&d.ID, &d.OriginalFilename, &d.StorageKey, &d.MimeType, &d.FileSize, &d.SHA256, &d.PageCount, &d.SourceType, &d.ProcessingStatus, &d.ErrorMessage, &d.CreatedAt, &d.UpdatedAt)
+	return d, err
+}
+func (s *Server) streamDocument(c *gin.Context) {
+	d, err := s.fetchDocument(c, c.Param("id"))
+	if err != nil {
+		c.JSON(404, gin.H{"error": "document not found"})
+		return
+	}
+	obj, err := s.store.Get(c, d.StorageKey)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "storage read failed"})
+		return
+	}
+	defer obj.Close()
+	c.Header("Content-Type", "application/pdf")
+	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", d.OriginalFilename))
+	io.Copy(c.Writer, obj)
+}
+func (s *Server) getDocumentContent(c *gin.Context) {
+	rows, err := s.db.QueryContext(c, `SELECT page_number,text,COALESCE(width,0),COALESCE(height,0) FROM document_pages WHERE document_id=? ORDER BY page_number`, c.Param("id"))
+	if err != nil {
+		c.JSON(500, gin.H{"error": "database query failed"})
+		return
+	}
+	defer rows.Close()
+	pages := []models.DocumentPage{}
+	for rows.Next() {
+		var p models.DocumentPage
+		_ = rows.Scan(&p.PageNumber, &p.Text, &p.Width, &p.Height)
+		pages = append(pages, p)
+	}
+	c.JSON(200, gin.H{"pages": pages})
+}
+func (s *Server) deleteDocument(c *gin.Context) {
+	d, err := s.fetchDocument(c, c.Param("id"))
+	if err != nil {
+		c.JSON(404, gin.H{"error": "document not found"})
+		return
+	}
+	if err := s.store.Remove(c, d.StorageKey); err != nil {
+		c.JSON(500, gin.H{"error": "storage delete failed"})
+		return
+	}
+	if _, err := s.db.ExecContext(c, `DELETE FROM documents WHERE id=?`, d.ID); err != nil {
+		c.JSON(500, gin.H{"error": "database delete failed"})
+		return
+	}
+	c.Status(204)
+}
+
+func (s *Server) processDocument(ctx context.Context, doc models.Document) {
+	runID := uuid.NewString()
+	_, _ = s.db.ExecContext(ctx, `UPDATE documents SET processing_status='PARSING', error_message=NULL WHERE id=?`, doc.ID)
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO processing_runs (id,document_id,pipeline_name,pipeline_version,status,started_at) VALUES (?,?,?,'v1','RUNNING',NOW(6))`, runID, doc.ID, "baseline_pdf_parser")
+
+	obj, err := s.store.Get(ctx, doc.StorageKey)
+	if err != nil {
+		s.failProcessing(ctx, doc.ID, runID, err)
+		return
+	}
+	defer obj.Close()
+
+	out, err := s.intel.Process(ctx, doc.OriginalFilename, obj)
+	if err != nil {
+		s.failProcessing(ctx, doc.ID, runID, err)
+		return
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		s.failProcessing(ctx, doc.ID, runID, err)
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM document_pages WHERE document_id=?`, doc.ID); err != nil {
+		s.failProcessing(ctx, doc.ID, runID, err)
+		return
+	}
+	for _, p := range out.Pages {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO document_pages (id,document_id,page_number,text,width,height) VALUES (?,?,?,?,?,?)`, uuid.NewString(), doc.ID, p.PageNumber, p.Text, p.Width, p.Height); err != nil {
+			s.failProcessing(ctx, doc.ID, runID, err)
+			return
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE documents SET page_count=?, source_type=?, processing_status='PARSED', error_message=NULL WHERE id=?`, out.PageCount, out.SourceType, doc.ID); err != nil {
+		s.failProcessing(ctx, doc.ID, runID, err)
+		return
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE processing_runs SET status='COMPLETED', completed_at=NOW(6) WHERE id=?`, runID); err != nil {
+		s.failProcessing(ctx, doc.ID, runID, err)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		s.failProcessing(ctx, doc.ID, runID, err)
+		return
+	}
+}
+
+func (s *Server) failProcessing(ctx context.Context, documentID, runID string, err error) {
+	msg := err.Error()
+	_, _ = s.db.ExecContext(ctx, `UPDATE documents SET processing_status='FAILED', error_message=? WHERE id=?`, msg, documentID)
+	_, _ = s.db.ExecContext(ctx, `UPDATE processing_runs SET status='FAILED', error_message=?, completed_at=NOW(6) WHERE id=?`, msg, runID)
+}
+
+var _ = time.Now
