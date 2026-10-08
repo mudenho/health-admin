@@ -15,6 +15,7 @@ type Config struct {
 	S3UseSSL        bool
 	IntelligenceURL string
 	MaxUploadBytes  int64
+	RequireAuth     bool
 }
 
 func Load() Config {
@@ -25,6 +26,7 @@ func Load() Config {
 		}
 	}
 	useSSL, _ := strconv.ParseBool(os.Getenv("S3_USE_SSL"))
+	requireAuth, _ := strconv.ParseBool(os.Getenv("REQUIRE_AUTH"))
 	return Config{
 		Port:            env("PORT", "8080"),
 		MySQLDSN:        env("MYSQL_DSN", "healthadmin:healthadmin_dev@tcp(localhost:3306)/health_admin?parseTime=true&multiStatements=true"),
@@ -35,6 +37,7 @@ func Load() Config {
 		S3UseSSL:        useSSL,
 		IntelligenceURL: env("INTELLIGENCE_URL", "http://localhost:7000"),
 		MaxUploadBytes:  maxMB * 1024 * 1024,
+		RequireAuth:     requireAuth,
 	}
 }
 func env(k, d string) string {

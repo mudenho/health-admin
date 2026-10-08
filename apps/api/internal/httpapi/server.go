@@ -47,12 +47,27 @@ func (s *Server) Router() *gin.Engine {
 	})
 	r.GET("/health", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
 	v1 := r.Group("/api/v1")
+	v1.POST("/auth/register", s.register)
+	v1.POST("/auth/login", s.login)
+	v1.Use(s.authMiddleware(s.cfg.RequireAuth))
 	v1.POST("/documents", s.uploadDocument)
 	v1.GET("/documents", s.listDocuments)
 	v1.GET("/documents/:id", s.getDocument)
 	v1.GET("/documents/:id/file", s.streamDocument)
 	v1.GET("/documents/:id/content", s.getDocumentContent)
 	v1.DELETE("/documents/:id", s.deleteDocument)
+	v1.GET("/documents/:id/ground-truth", s.getGroundTruth)
+	v1.PUT("/documents/:id/ground-truth", s.upsertGroundTruth)
+	v1.GET("/documents/:id/processing-runs", s.listProcessingRuns)
+	v1.POST("/datasets", s.createDataset)
+	v1.GET("/datasets", s.listDatasets)
+	v1.GET("/datasets/:id/documents", s.listDatasetDocuments)
+	v1.POST("/datasets/:id/documents/:document_id", s.assignDocumentToDataset)
+	v1.POST("/experiments", s.createExperiment)
+	v1.GET("/experiments", s.listExperiments)
+	v1.PATCH("/experiments/:id", s.updateExperiment)
+	v1.POST("/extraction-results", s.createExtractionResults)
+	v1.GET("/extraction-results", s.listExtractionResults)
 	return r
 }
 
@@ -91,7 +106,8 @@ func (s *Server) uploadDocument(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "object storage failed"})
 		return
 	}
-	_, err = s.db.ExecContext(c, `INSERT INTO documents (id, original_filename, storage_key, mime_type, file_size, sha256) VALUES (?,?,?,?,?,?)`, id, hdr.Filename, key, "application/pdf", hdr.Size, sum)
+	userID := userIDFromContext(c)
+	_, err = s.db.ExecContext(c, `INSERT INTO documents (id, user_id, original_filename, storage_key, mime_type, file_size, sha256) VALUES (?,?,?,?,?,?,?)`, id, nullString(userID), hdr.Filename, key, "application/pdf", hdr.Size, sum)
 	if err != nil {
 		_ = s.store.Remove(c, key)
 		c.JSON(500, gin.H{"error": "database insert failed"})
@@ -235,6 +251,13 @@ func (s *Server) failProcessing(ctx context.Context, documentID, runID string, e
 	msg := err.Error()
 	_, _ = s.db.ExecContext(ctx, `UPDATE documents SET processing_status='FAILED', error_message=? WHERE id=?`, msg, documentID)
 	_, _ = s.db.ExecContext(ctx, `UPDATE processing_runs SET status='FAILED', error_message=?, completed_at=NOW(6) WHERE id=?`, msg, runID)
+}
+
+func nullString(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
 }
 
 var _ = time.Now

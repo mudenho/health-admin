@@ -80,6 +80,7 @@ services:
       S3_USE_SSL: "false"
       INTELLIGENCE_URL: http://intelligence:7000
       MAX_UPLOAD_MB: 20
+      REQUIRE_AUTH: ${REQUIRE_AUTH:-false}
     ports:
       - "8080:8080"
 
