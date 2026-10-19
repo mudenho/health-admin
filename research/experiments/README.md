@@ -1,5 +1,19 @@
 # Experiments
 
-Each experiment should have a unique registry entry before results are generated.
+## EXP-001 - Text-only classification baseline
 
-Record the dataset version, pipeline/version, model/version, prompt version, schema version, and configuration. Keep the held-out test split separate from tuning activities.
+Pipeline: `text_tfidf_logreg`
+
+Version: `v1`
+
+Input: concatenated parsed text from `document_pages`
+
+Model: TF-IDF + Logistic Regression
+
+Training split: DEVELOPMENT
+
+Routine evaluation split: VALIDATION
+
+Final held-out split: TEST
+
+See `docs/research/WEEK_5_TEXT_BASELINE.md` for the experiment protocol.

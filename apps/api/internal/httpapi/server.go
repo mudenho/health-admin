@@ -12,13 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"health-admin/apps/api/internal/config"
 	"health-admin/apps/api/internal/intelligence"
 	"health-admin/apps/api/internal/models"
 	"health-admin/apps/api/internal/storage"
-
-	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 )
 
 type Server struct {
@@ -65,9 +64,12 @@ func (s *Server) Router() *gin.Engine {
 	v1.GET("/datasets", s.listDatasets)
 	v1.GET("/datasets/:id/documents", s.listDatasetDocuments)
 	v1.POST("/datasets/:id/documents/:document_id", s.assignDocumentToDataset)
+	v1.GET("/datasets/:id/classification-readiness", s.validateDatasetForClassification)
 	v1.POST("/experiments", s.createExperiment)
 	v1.GET("/experiments", s.listExperiments)
 	v1.PATCH("/experiments/:id", s.updateExperiment)
+	v1.POST("/experiments/:id/run-text-baseline", s.runTextBaselineExperiment)
+	v1.GET("/experiments/:id/classification-results", s.getClassificationExperimentResults)
 	v1.POST("/extraction-results", s.createExtractionResults)
 	v1.GET("/extraction-results", s.listExtractionResults)
 	return r

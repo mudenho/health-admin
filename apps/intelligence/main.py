@@ -4,8 +4,12 @@ import fitz
 import pytesseract
 from pytesseract import Output
 from PIL import Image
+from pydantic import BaseModel, Field
+from typing import Any
 
-app = FastAPI(title="Health Admin Document Intelligence", version="0.2.0")
+from baseline import TextSample, run_text_baseline
+
+app = FastAPI(title="Health Admin Document Intelligence", version="0.3.0")
 
 
 @app.get("/health")
@@ -156,3 +160,28 @@ async def process(file: UploadFile = File(...)):
         "layout_version": "v1",
         "pages": pages,
     }
+
+
+class BaselineSampleInput(BaseModel):
+    document_id: str
+    text: str
+    label: str
+
+
+class TextBaselineRequest(BaseModel):
+    train_samples: list[BaselineSampleInput] = Field(min_length=1)
+    eval_samples: list[BaselineSampleInput] = Field(min_length=1)
+    configuration: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/v1/classify/text-baseline")
+def classify_text_baseline(request: TextBaselineRequest):
+    try:
+        result = run_text_baseline(
+            [TextSample(document_id=s.document_id, text=s.text, label=s.label) for s in request.train_samples],
+            [TextSample(document_id=s.document_id, text=s.text, label=s.label) for s in request.eval_samples],
+            request.configuration,
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

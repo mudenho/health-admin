@@ -1,11 +1,16 @@
 # Evaluation
 
-This directory is reserved for evaluation scripts, metric definitions, exported results, and analysis artifacts.
+Week 5 classification results are persisted in MySQL and exposed through the Research UI/API.
 
-Planned Week 5+ metrics include:
+Primary metrics:
 
-- document classification accuracy
-- field-level extraction accuracy / precision / recall / F1 as appropriate
-- evidence grounding coverage
-- explanation factuality and unsupported-claim rate
-- document association accuracy
+- Accuracy
+- Macro precision
+- Macro recall
+- Macro F1
+- Per-class precision/recall/F1/support
+- Confusion matrix
+
+Use macro F1 as the principal comparative metric when classes are not perfectly balanced.
+
+The test split is reserved for final model evaluation. Routine Week 5 development should run against VALIDATION.

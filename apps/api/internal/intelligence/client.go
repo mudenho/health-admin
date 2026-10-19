@@ -89,3 +89,71 @@ func (c *Client) Process(ctx context.Context, filename string, r io.Reader) (*Pr
 	}
 	return &out, nil
 }
+
+type BaselineSample struct {
+	DocumentID string `json:"document_id"`
+	Text       string `json:"text"`
+	Label      string `json:"label"`
+}
+
+type TextBaselineRequest struct {
+	TrainSamples  []BaselineSample `json:"train_samples"`
+	EvalSamples   []BaselineSample `json:"eval_samples"`
+	Configuration map[string]any   `json:"configuration"`
+}
+
+type TextBaselinePrediction struct {
+	DocumentID     string  `json:"document_id"`
+	ActualClass    string  `json:"actual_class"`
+	PredictedClass string  `json:"predicted_class"`
+	Confidence     float64 `json:"confidence"`
+	Correct        bool    `json:"correct"`
+}
+
+type TextBaselineEvaluation struct {
+	SampleCount     int                       `json:"sample_count"`
+	ClassCounts     map[string]int            `json:"class_counts"`
+	Accuracy        float64                   `json:"accuracy"`
+	MacroPrecision  float64                   `json:"macro_precision"`
+	MacroRecall     float64                   `json:"macro_recall"`
+	MacroF1         float64                   `json:"macro_f1"`
+	LabelOrder      []string                  `json:"label_order"`
+	ConfusionMatrix [][]int                   `json:"confusion_matrix"`
+	PerClass        map[string]map[string]any `json:"per_class"`
+}
+
+type TextBaselineResponse struct {
+	Model    map[string]any `json:"model"`
+	Training struct {
+		SampleCount int            `json:"sample_count"`
+		ClassCounts map[string]int `json:"class_counts"`
+	} `json:"training"`
+	Evaluation  TextBaselineEvaluation   `json:"evaluation"`
+	Predictions []TextBaselinePrediction `json:"predictions"`
+}
+
+func (c *Client) RunTextBaseline(ctx context.Context, in TextBaselineRequest) (*TextBaselineResponse, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/classify/text-baseline", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("intelligence baseline returned %s: %s", resp.Status, string(b))
+	}
+	var out TextBaselineResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
