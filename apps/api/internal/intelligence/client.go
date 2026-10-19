@@ -17,16 +17,38 @@ type Client struct {
 }
 
 type ProcessResponse struct {
-	PageCount  int    `json:"page_count"`
-	SourceType string `json:"source_type"`
-	Pages      []Page `json:"pages"`
+	PageCount     int    `json:"page_count"`
+	SourceType    string `json:"source_type"`
+	LayoutVersion string `json:"layout_version"`
+	Pages         []Page `json:"pages"`
 }
 
 type Page struct {
-	PageNumber int     `json:"page_number"`
-	Text       string  `json:"text"`
-	Width      float64 `json:"width"`
-	Height     float64 `json:"height"`
+	PageNumber       int       `json:"page_number"`
+	Text             string    `json:"text"`
+	Width            float64   `json:"width"`
+	Height           float64   `json:"height"`
+	ExtractionSource string    `json:"extraction_source"`
+	Elements         []Element `json:"elements"`
+}
+
+type Element struct {
+	Order            int      `json:"order"`
+	ElementType      string   `json:"element_type"`
+	ExtractionSource string   `json:"extraction_source"`
+	Text             string   `json:"text"`
+	X1               float64  `json:"x1"`
+	Y1               float64  `json:"y1"`
+	X2               float64  `json:"x2"`
+	Y2               float64  `json:"y2"`
+	X1Normalized     float64  `json:"x1_normalized"`
+	Y1Normalized     float64  `json:"y1_normalized"`
+	X2Normalized     float64  `json:"x2_normalized"`
+	Y2Normalized     float64  `json:"y2_normalized"`
+	Confidence       *float64 `json:"confidence"`
+	BlockNumber      *int     `json:"block_number"`
+	LineNumber       *int     `json:"line_number"`
+	WordNumber       *int     `json:"word_number"`
 }
 
 func New(baseURL string) *Client {

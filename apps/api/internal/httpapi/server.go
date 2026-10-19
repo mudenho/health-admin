@@ -55,6 +55,8 @@ func (s *Server) Router() *gin.Engine {
 	v1.GET("/documents/:id", s.getDocument)
 	v1.GET("/documents/:id/file", s.streamDocument)
 	v1.GET("/documents/:id/content", s.getDocumentContent)
+	v1.GET("/documents/:id/layout", s.getDocumentLayout)
+	v1.POST("/documents/:id/reprocess", s.reprocessDocument)
 	v1.DELETE("/documents/:id", s.deleteDocument)
 	v1.GET("/documents/:id/ground-truth", s.getGroundTruth)
 	v1.PUT("/documents/:id/ground-truth", s.upsertGroundTruth)
@@ -182,6 +184,52 @@ func (s *Server) getDocumentContent(c *gin.Context) {
 	}
 	c.JSON(200, gin.H{"pages": pages})
 }
+
+func (s *Server) getDocumentLayout(c *gin.Context) {
+	page := c.Query("page")
+	query := `SELECT id,page_number,element_order,element_type,extraction_source,text,x1,y1,x2,y2,x1_normalized,y1_normalized,x2_normalized,y2_normalized,confidence,block_number,line_number,word_number FROM document_elements WHERE document_id=?`
+	args := []any{c.Param("id")}
+	if page != "" {
+		query += ` AND page_number=?`
+		args = append(args, page)
+	}
+	query += ` ORDER BY page_number, element_order`
+	rows, err := s.db.QueryContext(c, query, args...)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "database query failed"})
+		return
+	}
+	defer rows.Close()
+	elements := []models.DocumentElement{}
+	for rows.Next() {
+		var e models.DocumentElement
+		if err := rows.Scan(&e.ID, &e.PageNumber, &e.Order, &e.ElementType, &e.ExtractionSource, &e.Text, &e.X1, &e.Y1, &e.X2, &e.Y2, &e.X1Normalized, &e.Y1Normalized, &e.X2Normalized, &e.Y2Normalized, &e.Confidence, &e.BlockNumber, &e.LineNumber, &e.WordNumber); err != nil {
+			c.JSON(500, gin.H{"error": "database scan failed"})
+			return
+		}
+		elements = append(elements, e)
+	}
+	c.JSON(200, gin.H{"elements": elements, "count": len(elements)})
+}
+
+func (s *Server) reprocessDocument(c *gin.Context) {
+	doc, err := s.fetchDocument(c, c.Param("id"))
+	if err == sql.ErrNoRows {
+		c.JSON(404, gin.H{"error": "document not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "database query failed"})
+		return
+	}
+	if doc.ProcessingStatus == "PARSING" {
+		c.JSON(409, gin.H{"error": "document is already being processed"})
+		return
+	}
+	go s.processDocument(context.Background(), doc)
+	c.JSON(202, gin.H{"status": "reprocessing", "document_id": doc.ID})
+}
+
 func (s *Server) deleteDocument(c *gin.Context) {
 	d, err := s.fetchDocument(c, c.Param("id"))
 	if err != nil {
@@ -202,7 +250,7 @@ func (s *Server) deleteDocument(c *gin.Context) {
 func (s *Server) processDocument(ctx context.Context, doc models.Document) {
 	runID := uuid.NewString()
 	_, _ = s.db.ExecContext(ctx, `UPDATE documents SET processing_status='PARSING', error_message=NULL WHERE id=?`, doc.ID)
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO processing_runs (id,document_id,pipeline_name,pipeline_version,status,started_at) VALUES (?,?,?,'v1','RUNNING',NOW(6))`, runID, doc.ID, "baseline_pdf_parser")
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO processing_runs (id,document_id,pipeline_name,pipeline_version,status,started_at) VALUES (?,?,?,'v2','RUNNING',NOW(6))`, runID, doc.ID, "layout_pdf_parser")
 
 	obj, err := s.store.Get(ctx, doc.StorageKey)
 	if err != nil {
@@ -223,6 +271,10 @@ func (s *Server) processDocument(ctx context.Context, doc models.Document) {
 		return
 	}
 	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM document_elements WHERE document_id=?`, doc.ID); err != nil {
+		s.failProcessing(ctx, doc.ID, runID, err)
+		return
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM document_pages WHERE document_id=?`, doc.ID); err != nil {
 		s.failProcessing(ctx, doc.ID, runID, err)
 		return
@@ -231,6 +283,12 @@ func (s *Server) processDocument(ctx context.Context, doc models.Document) {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO document_pages (id,document_id,page_number,text,width,height) VALUES (?,?,?,?,?,?)`, uuid.NewString(), doc.ID, p.PageNumber, p.Text, p.Width, p.Height); err != nil {
 			s.failProcessing(ctx, doc.ID, runID, err)
 			return
+		}
+		for _, e := range p.Elements {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO document_elements (id,document_id,page_number,element_order,element_type,extraction_source,text,x1,y1,x2,y2,x1_normalized,y1_normalized,x2_normalized,y2_normalized,confidence,block_number,line_number,word_number) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, uuid.NewString(), doc.ID, p.PageNumber, e.Order, e.ElementType, e.ExtractionSource, e.Text, e.X1, e.Y1, e.X2, e.Y2, e.X1Normalized, e.Y1Normalized, e.X2Normalized, e.Y2Normalized, e.Confidence, e.BlockNumber, e.LineNumber, e.WordNumber); err != nil {
+				s.failProcessing(ctx, doc.ID, runID, err)
+				return
+			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE documents SET page_count=?, source_type=?, processing_status='PARSED', error_message=NULL WHERE id=?`, out.PageCount, out.SourceType, doc.ID); err != nil {

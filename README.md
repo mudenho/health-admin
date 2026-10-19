@@ -42,3 +42,29 @@ Services:
 
 ## Authentication
 Authentication endpoints are available at `/api/v1/auth/register` and `/api/v1/auth/login`. Set `REQUIRE_AUTH=true` only after wiring the frontend session flow; the default is `false` to keep the research annotation workflow frictionless during Weeks 3-4.
+
+## Layout-aware document representation (Week 4.5)
+
+The ingestion pipeline now preserves word-level spatial information in addition to plain text.
+
+For each word the system stores:
+
+- page number and reading order
+- native PDF coordinates (`x1`, `y1`, `x2`, `y2`)
+- normalized 0-1 coordinates for model-independent comparisons
+- extraction source (`NATIVE_TEXT` or `OCR`)
+- OCR confidence when applicable
+- block / line / word identifiers when available
+
+Digital PDFs use PyMuPDF word geometry. Image-only pages use Tesseract `image_to_data`; pixel boxes are mapped back to the original PDF coordinate system.
+
+Existing documents can be upgraded from the document detail page using **Reprocess layout**. New processing runs are recorded as `layout_pdf_parser` version `v2`.
+
+Research endpoint:
+
+```text
+GET /api/v1/documents/{id}/layout?page=1
+POST /api/v1/documents/{id}/reprocess
+```
+
+This representation supports the upcoming comparison of text-only, layout-aware, and multimodal document-understanding approaches.
