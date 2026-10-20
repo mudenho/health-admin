@@ -35,10 +35,18 @@ func (s *Server) Router() *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
 	r.Use(func(c *gin.Context) {
-		c.Header("Access-Control-Allow-Origin", "http://localhost:3000")
-		c.Header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+		origin := c.GetHeader("Origin")
+		if origin != "" && originAllowed(origin, s.cfg.CORSAllowedOrigins) {
+			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Vary", "Origin")
+		}
+		c.Header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 		c.Header("Access-Control-Allow-Headers", "Content-Type,Authorization")
 		if c.Request.Method == http.MethodOptions {
+			if origin != "" && !originAllowed(origin, s.cfg.CORSAllowedOrigins) {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
 			c.AbortWithStatus(http.StatusNoContent)
 			return
 		}
@@ -73,6 +81,15 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/extraction-results", s.createExtractionResults)
 	v1.GET("/extraction-results", s.listExtractionResults)
 	return r
+}
+
+func originAllowed(origin string, allowed []string) bool {
+	for _, candidate := range allowed {
+		if origin == candidate {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) uploadDocument(c *gin.Context) {

@@ -2,7 +2,7 @@
 
 import {FormEvent, useEffect, useState} from 'react'
 
-const API=process.env.NEXT_PUBLIC_API_BASE_URL||'http://localhost:8080/api/v1'
+const API=process.env.NEXT_PUBLIC_API_BASE_URL||'http://localhost:7001/api/v1'
 type Dataset={id:string;name:string;version:string;description?:string;document_count:number}
 type Experiment={id:string;name:string;pipeline_name:string;pipeline_version:string;model_name:string;dataset_id:string;status:string}
 type Doc={id:string;original_filename:string;processing_status:string;source_type:string}

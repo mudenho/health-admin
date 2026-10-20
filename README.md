@@ -2,69 +2,145 @@
 
 Research prototype for automated understanding and organization of U.S. healthcare administrative documents.
 
-## Weeks 3-4 scope
+> Research prototype only. Do not upload real patient health information (PHI).
+
+## Current architecture
 
 - Next.js web client
 - Go API
-- MySQL persistence
-- MinIO/S3-compatible object storage
+- Existing local MySQL server on the host machine
+- RustFS S3-compatible object storage
 - Python document-intelligence service
-- PDF upload and validation
-- SHA-256 integrity fingerprinting
-- Native PDF text extraction
-- Document processing status
-- Authentication endpoints with configurable enforcement
-- Human ground-truth annotation UI
-- Dataset registry and development/validation/test split assignment
-- Experiment registry with versioned pipeline/model/prompt/schema metadata
-- Processing-run and extraction-result query APIs
+- Native PDF text extraction + OCR fallback
+- Word-level layout extraction and normalized bounding boxes
+- Human ground-truth annotation
+- Dataset registry with DEVELOPMENT / VALIDATION / TEST splits
+- Reproducible experiment registry
+- Week 5 TF-IDF + Logistic Regression text-classification baseline
 
-> Research prototype only. Do not upload real patient health information (PHI).
+## Port allocation
 
-## Local startup
+All application services use host ports in the 7000-7100 range. Your existing local MySQL remains on 3306.
+
+| Service | URL / Port |
+|---|---|
+| Web | http://localhost:7000 |
+| Go API | http://localhost:7001 |
+| Intelligence API | http://localhost:7002 |
+| RustFS S3 endpoint | http://localhost:7003 |
+| RustFS console | http://localhost:7004 |
+| Local MySQL | localhost:3306 |
+
+## 1. Prepare local MySQL
+
+The Docker stack intentionally does **not** start another MySQL container. The Go API connects from Docker to the MySQL server already running on your host at port 3306.
+
+Create the research database and a user that Docker can connect with:
+
+```sql
+CREATE DATABASE IF NOT EXISTS health_admin
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+CREATE USER IF NOT EXISTS 'healthadmin'@'%'
+  IDENTIFIED BY 'healthadmin_dev';
+
+GRANT ALL PRIVILEGES ON health_admin.*
+  TO 'healthadmin'@'%';
+
+FLUSH PRIVILEGES;
+```
+
+If you prefer different credentials, update `.env` before startup. The API runs all schema migrations automatically once it connects. It also waits for RustFS and creates the object-storage bucket automatically.
+
+## 2. Environment
 
 ```bash
 cp .env.example .env
+```
+
+Default development values:
+
+```text
+MYSQL_DATABASE=health_admin
+MYSQL_USER=healthadmin
+MYSQL_PASSWORD=healthadmin_dev
+MYSQL_PORT=3306
+
+S3_ACCESS_KEY=healthadmin
+S3_SECRET_KEY=healthadmin-local-secret
+S3_BUCKET=health-admin-documents
+
+REQUIRE_AUTH=false
+CORS_ALLOWED_ORIGINS=http://localhost:7000,http://127.0.0.1:7000
+```
+
+## 3. Start
+
+```bash
 docker compose up --build
 ```
 
-Services:
-- Web: http://localhost:3000
-- API: http://localhost:8080
-- Intelligence: http://localhost:7000
-- MinIO Console: http://localhost:9001
-- MySQL: localhost:3306
+The API reaches host MySQL through `host.docker.internal:3306`. An `extra_hosts` mapping is included for environments that require the Docker host-gateway alias.
 
+## 4. Smoke checks
 
-## Research UI
-- Documents: http://localhost:3000
-- Research: http://localhost:3000/research
+```bash
+curl http://localhost:7001/health
+curl http://localhost:7002/health
+```
 
-## Authentication
-Authentication endpoints are available at `/api/v1/auth/register` and `/api/v1/auth/login`. Set `REQUIRE_AUTH=true` only after wiring the frontend session flow; the default is `false` to keep the research annotation workflow frictionless during Weeks 3-4.
+Expected response:
 
-## Layout-aware document representation (Week 4.5)
+```json
+{"status":"ok"}
+```
 
-The ingestion pipeline now preserves word-level spatial information in addition to plain text.
+Then open:
 
-For each word the system stores:
+- Documents: http://localhost:7000
+- Research: http://localhost:7000/research
+
+## Why the previous browser error occurred
+
+The earlier web build called `http://localhost:8080/api/v1`. Port 8080 was already occupied, so the browser reached a different service, received `404`, and then reported a CORS error because that service did not send Health Admin's CORS headers.
+
+This revision fixes both causes:
+
+1. the Health Admin API now listens on **7001**;
+2. the Next.js public API URL is passed at **build time**, so the browser bundle uses `http://localhost:7001/api/v1`;
+3. the Go API permits the Health Admin web origins on port **7000**.
+
+## Layout-aware representation
+
+The ingestion pipeline preserves word-level spatial information in addition to plain text.
+
+For each word it stores:
 
 - page number and reading order
-- native PDF coordinates (`x1`, `y1`, `x2`, `y2`)
-- normalized 0-1 coordinates for model-independent comparisons
+- PDF coordinates (`x1`, `y1`, `x2`, `y2`)
+- normalized 0-1 coordinates
 - extraction source (`NATIVE_TEXT` or `OCR`)
 - OCR confidence when applicable
 - block / line / word identifiers when available
 
-Digital PDFs use PyMuPDF word geometry. Image-only pages use Tesseract `image_to_data`; pixel boxes are mapped back to the original PDF coordinate system.
+Digital PDFs use PyMuPDF word geometry. Image-only pages use Tesseract `image_to_data`; pixel boxes are mapped back to the PDF coordinate system.
 
-Existing documents can be upgraded from the document detail page using **Reprocess layout**. New processing runs are recorded as `layout_pdf_parser` version `v2`.
-
-Research endpoint:
+Research endpoints:
 
 ```text
-GET /api/v1/documents/{id}/layout?page=1
+GET  /api/v1/documents/{id}/layout?page=1
 POST /api/v1/documents/{id}/reprocess
 ```
 
-This representation supports the upcoming comparison of text-only, layout-aware, and multimodal document-understanding approaches.
+## Week 5 baseline
+
+The research UI supports the first text-only baseline:
+
+- class labels: `EOB`, `MEDICAL_BILL`, `CLAIM_DENIAL`, `OTHER`
+- train split: `DEVELOPMENT`
+- default evaluation split: `VALIDATION`
+- classifier: TF-IDF + Logistic Regression
+- stored metrics: accuracy, macro precision/recall/F1, per-class metrics, confusion matrix, confidence, and per-document predictions
+
+The `TEST` split should remain untouched until the candidate method has been selected.

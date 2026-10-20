@@ -2,7 +2,7 @@
 import {FormEvent,useEffect,useState} from 'react'
 
 type Doc={id:string;original_filename:string;file_size:number;page_count?:number;source_type:string;processing_status:string;created_at:string}
-const API=process.env.NEXT_PUBLIC_API_BASE_URL||'http://localhost:8080/api/v1'
+const API=process.env.NEXT_PUBLIC_API_BASE_URL||'http://localhost:7001/api/v1'
 export default function Home(){
  const [docs,setDocs]=useState<Doc[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState('')
  const load=async()=>{try{const r=await fetch(`${API}/documents`,{cache:'no-store'});setDocs(await r.json())}catch{setError('Could not reach the API.')}}
