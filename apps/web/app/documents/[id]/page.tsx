@@ -96,13 +96,32 @@ export default function DocumentPage({ params }: { params: Promise<{ id: string 
 
   useEffect(() => {
     if (!id) return
-    const load = async () => {
+
+    // Poll only server-owned processing state. Editable research forms are
+    // intentionally excluded so unsaved user input is never overwritten.
+    const loadLiveData = async () => {
       const d = await fetch(`${API}/documents/${id}`, { cache: 'no-store' })
       if (d.ok) setDoc(await d.json())
 
       const c = await fetch(`${API}/documents/${id}/content`, { cache: 'no-store' })
       if (c.ok) setPages((await c.json()).pages || [])
 
+      const pr = await fetch(`${API}/documents/${id}/processing-runs`, { cache: 'no-store' })
+      if (pr.ok) setRuns(await pr.json())
+    }
+
+    loadLiveData()
+    const timer = setInterval(loadLiveData, 3000)
+    return () => clearInterval(timer)
+  }, [id])
+
+  useEffect(() => {
+    if (!id) return
+
+    // Load editable annotation state once when navigating to a document.
+    // From this point onward the form is controlled locally until Save is
+    // clicked, preventing background polling from erasing unsaved changes.
+    const loadEditableData = async () => {
       const g = await fetch(`${API}/documents/${id}/ground-truth`, { cache: 'no-store' })
       if (g.ok) {
         const j = await g.json()
@@ -132,14 +151,9 @@ export default function DocumentPage({ params }: { params: Promise<{ id: string 
           research_notes: j.research_notes || '',
         })
       }
-
-      const pr = await fetch(`${API}/documents/${id}/processing-runs`, { cache: 'no-store' })
-      if (pr.ok) setRuns(await pr.json())
     }
 
-    load()
-    const timer = setInterval(load, 3000)
-    return () => clearInterval(timer)
+    loadEditableData()
   }, [id])
 
   useEffect(() => {
