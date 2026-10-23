@@ -30,6 +30,24 @@ type GTField = {
   page_number?: number
 }
 
+type ResearchMetadata = {
+  corpus_source: 'PUBLIC_SAMPLE' | 'SYNTHETIC' | 'DEIDENTIFIED_RESEARCH' | 'OTHER'
+  source_organization: string
+  source_url: string
+  template_family: string
+  rights_notes: string
+  inclusion_status: 'CANDIDATE' | 'INCLUDED' | 'EXCLUDED'
+  exclusion_reason: string
+  research_notes: string
+}
+
+const FIELD_PRESETS: Record<string, string[]> = {
+  EOB: ['provider_name','insurer_name','claim_number','service_date','amount_billed','allowed_amount','plan_paid','patient_responsibility','deductible','copay','coinsurance','claim_status','reason_codes'],
+  MEDICAL_BILL: ['provider_name','account_number','service_date','statement_date','total_charges','insurance_adjustment','insurance_payment','patient_payment','balance_due','due_date'],
+  CLAIM_DENIAL: ['insurer_name','provider_name','claim_number','service_date','denial_date','denied_service','denied_amount','denial_reason','reason_code','appeal_deadline'],
+  OTHER: [],
+}
+
 type LayoutElement = {
   id: string
   page_number: number
@@ -66,6 +84,10 @@ export default function DocumentPage({ params }: { params: Promise<{ id: string 
     { field_name: 'provider_name', raw_value: '', normalized_value: '' },
   ])
   const [gtMessage, setGtMessage] = useState('')
+  const [researchMeta, setResearchMeta] = useState<ResearchMetadata>({
+    corpus_source: 'PUBLIC_SAMPLE', source_organization: '', source_url: '', template_family: '', rights_notes: '', inclusion_status: 'CANDIDATE', exclusion_reason: '', research_notes: '',
+  })
+  const [researchMetaMessage, setResearchMetaMessage] = useState('')
   const [runs, setRuns] = useState<any[]>([])
 
   useEffect(() => {
@@ -94,6 +116,21 @@ export default function DocumentPage({ params }: { params: Promise<{ id: string 
               : [{ field_name: 'provider_name', raw_value: '', normalized_value: '' }],
           )
         }
+      }
+
+      const rm = await fetch(`${API}/documents/${id}/research-metadata`, { cache: 'no-store' })
+      if (rm.ok) {
+        const j = await rm.json()
+        setResearchMeta({
+          corpus_source: j.corpus_source || 'PUBLIC_SAMPLE',
+          source_organization: j.source_organization || '',
+          source_url: j.source_url || '',
+          template_family: j.template_family || '',
+          rights_notes: j.rights_notes || '',
+          inclusion_status: j.inclusion_status || 'CANDIDATE',
+          exclusion_reason: j.exclusion_reason || '',
+          research_notes: j.research_notes || '',
+        })
       }
 
       const pr = await fetch(`${API}/documents/${id}/processing-runs`, { cache: 'no-store' })
@@ -137,6 +174,21 @@ export default function DocumentPage({ params }: { params: Promise<{ id: string 
         ? 'Ground truth saved.'
         : ((await r.json().catch(() => ({}))).error || 'Could not save ground truth.'),
     )
+  }
+
+  async function saveResearchMetadata() {
+    setResearchMetaMessage('')
+    const r = await fetch(`${API}/documents/${id}/research-metadata`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(researchMeta),
+    })
+    setResearchMetaMessage(r.ok ? 'Research metadata saved.' : ((await r.json().catch(() => ({}))).error || 'Could not save research metadata.'))
+  }
+
+  function loadPreset() {
+    const names = FIELD_PRESETS[gtType] || []
+    setGtFields(names.map((field_name) => ({ field_name, raw_value: '', normalized_value: '' })))
   }
 
   async function reprocess() {
@@ -267,10 +319,43 @@ export default function DocumentPage({ params }: { params: Promise<{ id: string 
       <section className="card">
         <div className="sectionRow">
           <div>
+            <h2>Research corpus metadata</h2>
+            <div className="muted">Record provenance and template family before including this document in a dataset.</div>
+          </div>
+          <button className="button" onClick={saveResearchMetadata}>Save metadata</button>
+        </div>
+        {researchMetaMessage && <p className="muted">{researchMetaMessage}</p>}
+        <div className="form">
+          <div className="two">
+            <label>Corpus source
+              <select value={researchMeta.corpus_source} onChange={(e) => setResearchMeta({...researchMeta, corpus_source: e.target.value as ResearchMetadata['corpus_source']})}>
+                <option>PUBLIC_SAMPLE</option><option>SYNTHETIC</option><option>DEIDENTIFIED_RESEARCH</option><option>OTHER</option>
+              </select>
+            </label>
+            <label>Inclusion status
+              <select value={researchMeta.inclusion_status} onChange={(e) => setResearchMeta({...researchMeta, inclusion_status: e.target.value as ResearchMetadata['inclusion_status']})}>
+                <option>CANDIDATE</option><option>INCLUDED</option><option>EXCLUDED</option>
+              </select>
+            </label>
+          </div>
+          <div className="two">
+            <label>Source organization<input value={researchMeta.source_organization} onChange={(e) => setResearchMeta({...researchMeta, source_organization: e.target.value})} placeholder="e.g. CMS, insurer, provider" /></label>
+            <label>Template family<input value={researchMeta.template_family} onChange={(e) => setResearchMeta({...researchMeta, template_family: e.target.value})} placeholder="e.g. insurer-a-eob-2026" /></label>
+          </div>
+          <label>Source URL<input value={researchMeta.source_url} onChange={(e) => setResearchMeta({...researchMeta, source_url: e.target.value})} placeholder="Public source or repository URL" /></label>
+          <label>Rights / usage notes<textarea rows={2} value={researchMeta.rights_notes} onChange={(e) => setResearchMeta({...researchMeta, rights_notes: e.target.value})} placeholder="Public sample, synthetic generation method, de-identification notes, etc." /></label>
+          {researchMeta.inclusion_status === 'EXCLUDED' && <label>Exclusion reason<textarea rows={2} value={researchMeta.exclusion_reason} onChange={(e) => setResearchMeta({...researchMeta, exclusion_reason: e.target.value})} /></label>}
+          <label>Research notes<textarea rows={2} value={researchMeta.research_notes} onChange={(e) => setResearchMeta({...researchMeta, research_notes: e.target.value})} /></label>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="sectionRow">
+          <div>
             <h2>Ground truth</h2>
             <div className="muted">Human annotations become the answer key for classification and extraction experiments.</div>
           </div>
-          <button className="button" onClick={saveGT}>Save annotation</button>
+          <div className="actionRow"><button className="smallButton secondary" type="button" onClick={loadPreset}>Load {gtType} fields</button><button className="button" onClick={saveGT}>Save annotation</button></div>
         </div>
         {gtMessage && <p className="muted">{gtMessage}</p>}
         <div className="form">

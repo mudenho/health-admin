@@ -212,7 +212,43 @@ func (s *Server) assignDocumentToDataset(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "database query failed"})
 		return
 	}
-	_, err := s.db.ExecContext(c, `INSERT INTO dataset_documents (dataset_id,document_id,split) VALUES (?,?,?) ON DUPLICATE KEY UPDATE split=VALUES(split)`, datasetID, docID, in.Split)
+
+	var inclusion, review, family string
+	err := s.db.QueryRowContext(c, `SELECT COALESCE(rm.inclusion_status,''),COALESCE(gt.review_status,''),COALESCE(rm.template_family,'')
+		FROM documents d
+		LEFT JOIN document_research_metadata rm ON rm.document_id=d.id
+		LEFT JOIN document_ground_truth gt ON gt.document_id=d.id
+		WHERE d.id=?`, docID).Scan(&inclusion, &review, &family)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "database query failed"})
+		return
+	}
+	if inclusion != "INCLUDED" {
+		c.JSON(422, gin.H{"error": "document must be marked INCLUDED in research metadata before dataset assignment"})
+		return
+	}
+	if review != "REVIEWED" && review != "APPROVED" {
+		c.JSON(422, gin.H{"error": "ground truth must be REVIEWED or APPROVED before dataset assignment"})
+		return
+	}
+	if strings.TrimSpace(family) != "" {
+		var conflictingSplit string
+		err = s.db.QueryRowContext(c, `SELECT dd.split
+			FROM dataset_documents dd
+			JOIN document_research_metadata rm ON rm.document_id=dd.document_id
+			WHERE dd.dataset_id=? AND rm.template_family=? AND dd.document_id<>? AND dd.split<>?
+			LIMIT 1`, datasetID, family, docID, in.Split).Scan(&conflictingSplit)
+		if err == nil {
+			c.JSON(409, gin.H{"error": "template family already exists in " + conflictingSplit + "; keep one template family within a single split to avoid leakage"})
+			return
+		}
+		if err != sql.ErrNoRows {
+			c.JSON(500, gin.H{"error": "template leakage check failed"})
+			return
+		}
+	}
+
+	_, err = s.db.ExecContext(c, `INSERT INTO dataset_documents (dataset_id,document_id,split) VALUES (?,?,?) ON DUPLICATE KEY UPDATE split=VALUES(split)`, datasetID, docID, in.Split)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "dataset assignment failed"})
 		return
@@ -222,7 +258,13 @@ func (s *Server) assignDocumentToDataset(c *gin.Context) {
 
 func (s *Server) listDatasetDocuments(c *gin.Context) {
 	datasetID := c.Param("id")
-	rows, err := s.db.QueryContext(c, `SELECT d.id,d.original_filename,dd.split,d.processing_status,d.source_type FROM dataset_documents dd JOIN documents d ON d.id=dd.document_id WHERE dd.dataset_id=? ORDER BY d.created_at DESC`, datasetID)
+	rows, err := s.db.QueryContext(c, `SELECT d.id,d.original_filename,dd.split,d.processing_status,d.source_type,
+		COALESCE(gt.document_type,''),COALESCE(gt.review_status,''),COALESCE(rm.corpus_source,''),COALESCE(rm.inclusion_status,''),COALESCE(rm.source_organization,''),COALESCE(rm.template_family,'')
+		FROM dataset_documents dd
+		JOIN documents d ON d.id=dd.document_id
+		LEFT JOIN document_ground_truth gt ON gt.document_id=d.id
+		LEFT JOIN document_research_metadata rm ON rm.document_id=d.id
+		WHERE dd.dataset_id=? ORDER BY d.created_at DESC`, datasetID)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "database query failed"})
 		return
@@ -230,12 +272,12 @@ func (s *Server) listDatasetDocuments(c *gin.Context) {
 	defer rows.Close()
 	out := []gin.H{}
 	for rows.Next() {
-		var id, name, split, status, src string
-		if err := rows.Scan(&id, &name, &split, &status, &src); err != nil {
+		var id, name, split, status, src, docType, review, corpusSource, inclusion, org, family string
+		if err := rows.Scan(&id, &name, &split, &status, &src, &docType, &review, &corpusSource, &inclusion, &org, &family); err != nil {
 			c.JSON(500, gin.H{"error": "database read failed"})
 			return
 		}
-		out = append(out, gin.H{"document_id": id, "original_filename": name, "split": split, "processing_status": status, "source_type": src})
+		out = append(out, gin.H{"document_id": id, "original_filename": name, "split": split, "processing_status": status, "source_type": src, "document_type": docType, "review_status": review, "corpus_source": corpusSource, "inclusion_status": inclusion, "source_organization": org, "template_family": family})
 	}
 	c.JSON(200, out)
 }

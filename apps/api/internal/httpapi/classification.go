@@ -130,8 +130,10 @@ func (s *Server) loadClassificationSamples(ctx context.Context, datasetID, split
 		FROM dataset_documents dd
 		JOIN documents d ON d.id=dd.document_id
 		JOIN document_ground_truth gt ON gt.document_id=d.id
+		JOIN document_research_metadata rm ON rm.document_id=d.id
 		WHERE dd.dataset_id=? AND dd.split=?
 		  AND gt.review_status IN ('REVIEWED','APPROVED')
+		  AND rm.inclusion_status='INCLUDED'
 		  AND d.processing_status='PARSED'
 		ORDER BY d.id`, datasetID, split)
 	if err != nil {
@@ -310,30 +312,34 @@ func (s *Server) validateDatasetForClassification(c *gin.Context) {
 	}
 
 	type splitSummary struct {
-		Total    int            `json:"total"`
-		Ready    int            `json:"ready"`
-		ByClass  map[string]int `json:"by_class"`
-		Draft    int            `json:"draft_ground_truth"`
-		Unparsed int            `json:"unparsed"`
-		NoGround int            `json:"missing_ground_truth"`
+		Total       int            `json:"total"`
+		Ready       int            `json:"ready"`
+		ByClass     map[string]int `json:"by_class"`
+		Draft       int            `json:"draft_ground_truth"`
+		Unparsed    int            `json:"unparsed"`
+		NoGround    int            `json:"missing_ground_truth"`
+		MissingMeta int            `json:"missing_research_metadata"`
+		NotIncluded int            `json:"not_included"`
 	}
 
 	out := map[string]splitSummary{}
 	for _, split := range []string{"DEVELOPMENT", "VALIDATION", "TEST"} {
 		summary := splitSummary{ByClass: map[string]int{}}
 		rows, err := s.db.QueryContext(c, `
-			SELECT d.processing_status,COALESCE(gt.document_type,''),COALESCE(gt.review_status,'')
+			SELECT d.processing_status,COALESCE(gt.document_type,''),COALESCE(gt.review_status,''),
+			       COALESCE(rm.inclusion_status,'')
 			FROM dataset_documents dd
 			JOIN documents d ON d.id=dd.document_id
 			LEFT JOIN document_ground_truth gt ON gt.document_id=d.id
+			LEFT JOIN document_research_metadata rm ON rm.document_id=d.id
 			WHERE dd.dataset_id=? AND dd.split=?`, datasetID, split)
 		if err != nil {
 			c.JSON(500, gin.H{"error": "database query failed"})
 			return
 		}
 		for rows.Next() {
-			var processing, docType, review string
-			if err := rows.Scan(&processing, &docType, &review); err != nil {
+			var processing, docType, review, inclusion string
+			if err := rows.Scan(&processing, &docType, &review, &inclusion); err != nil {
 				rows.Close()
 				c.JSON(500, gin.H{"error": "database read failed"})
 				return
@@ -344,12 +350,17 @@ func (s *Server) validateDatasetForClassification(c *gin.Context) {
 			}
 			if docType == "" {
 				summary.NoGround++
-				continue
 			}
 			if review == "DRAFT" {
 				summary.Draft++
 			}
-			if processing == "PARSED" && (review == "REVIEWED" || review == "APPROVED") {
+			if inclusion == "" {
+				summary.MissingMeta++
+			}
+			if inclusion != "" && inclusion != "INCLUDED" {
+				summary.NotIncluded++
+			}
+			if processing == "PARSED" && docType != "" && (review == "REVIEWED" || review == "APPROVED") && inclusion == "INCLUDED" {
 				summary.Ready++
 				summary.ByClass[docType]++
 			}
@@ -358,20 +369,46 @@ func (s *Server) validateDatasetForClassification(c *gin.Context) {
 		out[split] = summary
 	}
 
+	// Detect template-family leakage across splits. Documents from one template family
+	// should stay in one split so the classifier is evaluated on unseen templates.
+	leakage := []gin.H{}
+	rows, err := s.db.QueryContext(c, `
+		SELECT rm.template_family,COUNT(DISTINCT dd.split) AS split_count,GROUP_CONCAT(DISTINCT dd.split ORDER BY dd.split SEPARATOR ', ')
+		FROM dataset_documents dd
+		JOIN document_research_metadata rm ON rm.document_id=dd.document_id
+		WHERE dd.dataset_id=? AND rm.template_family IS NOT NULL AND TRIM(rm.template_family)<>''
+		GROUP BY rm.template_family
+		HAVING COUNT(DISTINCT dd.split)>1
+		ORDER BY rm.template_family`, datasetID)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var family, splits string
+			var count int
+			if rows.Scan(&family, &count, &splits) == nil {
+				leakage = append(leakage, gin.H{"template_family": family, "split_count": count, "splits": splits})
+			}
+		}
+	}
+
 	developmentClasses := 0
 	for _, n := range out["DEVELOPMENT"].ByClass {
 		if n > 0 {
 			developmentClasses++
 		}
 	}
-	ready := out["DEVELOPMENT"].Ready > 0 && developmentClasses >= 2 && out["VALIDATION"].Ready > 0
+	ready := out["DEVELOPMENT"].Ready > 0 && developmentClasses >= 2 && out["VALIDATION"].Ready > 0 && len(leakage) == 0
 	c.JSON(200, gin.H{
 		"dataset_id":                    datasetID,
 		"ready_for_validation_baseline": ready,
+		"template_leakage":              leakage,
 		"required": []string{
+			"Documents must be marked INCLUDED in research metadata",
+			"Ground truth must be REVIEWED or APPROVED",
 			"DEVELOPMENT must contain at least two classes",
-			"VALIDATION must contain at least one REVIEWED or APPROVED document",
-			"Only PARSED documents with REVIEWED or APPROVED ground truth are used",
+			"VALIDATION must contain at least one ready document",
+			"A template family must not appear in multiple splits",
+			"Only PARSED documents are used",
 		},
 		"splits": out,
 	})

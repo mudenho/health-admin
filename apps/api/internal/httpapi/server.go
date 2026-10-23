@@ -67,6 +67,8 @@ func (s *Server) Router() *gin.Engine {
 	v1.DELETE("/documents/:id", s.deleteDocument)
 	v1.GET("/documents/:id/ground-truth", s.getGroundTruth)
 	v1.PUT("/documents/:id/ground-truth", s.upsertGroundTruth)
+	v1.GET("/documents/:id/research-metadata", s.getResearchMetadata)
+	v1.PUT("/documents/:id/research-metadata", s.upsertResearchMetadata)
 	v1.GET("/documents/:id/processing-runs", s.listProcessingRuns)
 	v1.POST("/datasets", s.createDataset)
 	v1.GET("/datasets", s.listDatasets)
