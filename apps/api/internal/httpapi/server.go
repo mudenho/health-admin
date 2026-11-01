@@ -64,6 +64,7 @@ func (s *Server) Router() *gin.Engine {
 	v1.GET("/documents/:id/content", s.getDocumentContent)
 	v1.GET("/documents/:id/layout", s.getDocumentLayout)
 	v1.POST("/documents/:id/reprocess", s.reprocessDocument)
+	v1.POST("/datasets/:id/reprocess", s.reprocessDataset)
 	v1.DELETE("/documents/:id", s.deleteDocument)
 	v1.GET("/documents/:id/ground-truth", s.getGroundTruth)
 	v1.PUT("/documents/:id/ground-truth", s.upsertGroundTruth)
@@ -191,7 +192,7 @@ func (s *Server) streamDocument(c *gin.Context) {
 	io.Copy(c.Writer, obj)
 }
 func (s *Server) getDocumentContent(c *gin.Context) {
-	rows, err := s.db.QueryContext(c, `SELECT page_number,text,COALESCE(width,0),COALESCE(height,0) FROM document_pages WHERE document_id=? ORDER BY page_number`, c.Param("id"))
+	rows, err := s.db.QueryContext(c, `SELECT p.page_number,p.text,COALESCE(p.width,0),COALESCE(p.height,0),d.extraction_source,d.native_word_count,d.ocr_word_count,d.ocr_confidence,d.image_area_ratio FROM document_pages p LEFT JOIN document_page_diagnostics d ON d.document_id=p.document_id AND d.page_number=p.page_number WHERE p.document_id=? ORDER BY p.page_number`, c.Param("id"))
 	if err != nil {
 		c.JSON(500, gin.H{"error": "database query failed"})
 		return
@@ -200,7 +201,10 @@ func (s *Server) getDocumentContent(c *gin.Context) {
 	pages := []models.DocumentPage{}
 	for rows.Next() {
 		var p models.DocumentPage
-		_ = rows.Scan(&p.PageNumber, &p.Text, &p.Width, &p.Height)
+		if err := rows.Scan(&p.PageNumber, &p.Text, &p.Width, &p.Height, &p.ExtractionSource, &p.NativeWordCount, &p.OCRWordCount, &p.OCRConfidence, &p.ImageAreaRatio); err != nil {
+			c.JSON(500, gin.H{"error": "database scan failed"})
+			return
+		}
 		pages = append(pages, p)
 	}
 	c.JSON(200, gin.H{"pages": pages})
@@ -251,6 +255,36 @@ func (s *Server) reprocessDocument(c *gin.Context) {
 	c.JSON(202, gin.H{"status": "reprocessing", "document_id": doc.ID})
 }
 
+func (s *Server) reprocessDataset(c *gin.Context) {
+	datasetID := c.Param("id")
+	rows, err := s.db.QueryContext(c, `SELECT d.id,d.original_filename,d.storage_key,d.mime_type,d.file_size,d.sha256,d.page_count,d.source_type,d.processing_status,d.error_message,d.created_at,d.updated_at FROM dataset_documents dd JOIN documents d ON d.id=dd.document_id WHERE dd.dataset_id=? ORDER BY dd.split,d.original_filename`, datasetID)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "database query failed"})
+		return
+	}
+	docs := []models.Document{}
+	for rows.Next() {
+		var d models.Document
+		if err := rows.Scan(&d.ID, &d.OriginalFilename, &d.StorageKey, &d.MimeType, &d.FileSize, &d.SHA256, &d.PageCount, &d.SourceType, &d.ProcessingStatus, &d.ErrorMessage, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			rows.Close()
+			c.JSON(500, gin.H{"error": "database scan failed"})
+			return
+		}
+		docs = append(docs, d)
+	}
+	rows.Close()
+	if len(docs) == 0 {
+		c.JSON(400, gin.H{"error": "dataset has no documents"})
+		return
+	}
+	go func(items []models.Document) {
+		for _, doc := range items {
+			s.processDocument(context.Background(), doc)
+		}
+	}(docs)
+	c.JSON(202, gin.H{"status": "reprocessing", "dataset_id": datasetID, "document_count": len(docs), "mode": "sequential"})
+}
+
 func (s *Server) deleteDocument(c *gin.Context) {
 	d, err := s.fetchDocument(c, c.Param("id"))
 	if err != nil {
@@ -271,7 +305,7 @@ func (s *Server) deleteDocument(c *gin.Context) {
 func (s *Server) processDocument(ctx context.Context, doc models.Document) {
 	runID := uuid.NewString()
 	_, _ = s.db.ExecContext(ctx, `UPDATE documents SET processing_status='PARSING', error_message=NULL WHERE id=?`, doc.ID)
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO processing_runs (id,document_id,pipeline_name,pipeline_version,status,started_at) VALUES (?,?,?,'v2','RUNNING',NOW(6))`, runID, doc.ID, "layout_pdf_parser")
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO processing_runs (id,document_id,pipeline_name,pipeline_version,status,started_at) VALUES (?,?,?,'v3-hybrid-ocr','RUNNING',NOW(6))`, runID, doc.ID, "layout_pdf_parser")
 
 	obj, err := s.store.Get(ctx, doc.StorageKey)
 	if err != nil {
@@ -296,12 +330,20 @@ func (s *Server) processDocument(ctx context.Context, doc models.Document) {
 		s.failProcessing(ctx, doc.ID, runID, err)
 		return
 	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM document_page_diagnostics WHERE document_id=?`, doc.ID); err != nil {
+		s.failProcessing(ctx, doc.ID, runID, err)
+		return
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM document_pages WHERE document_id=?`, doc.ID); err != nil {
 		s.failProcessing(ctx, doc.ID, runID, err)
 		return
 	}
 	for _, p := range out.Pages {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO document_pages (id,document_id,page_number,text,width,height) VALUES (?,?,?,?,?,?)`, uuid.NewString(), doc.ID, p.PageNumber, p.Text, p.Width, p.Height); err != nil {
+			s.failProcessing(ctx, doc.ID, runID, err)
+			return
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO document_page_diagnostics (document_id,page_number,extraction_source,native_word_count,ocr_word_count,ocr_confidence,image_area_ratio) VALUES (?,?,?,?,?,?,?)`, doc.ID, p.PageNumber, p.ExtractionSource, p.NativeWordCount, p.OCRWordCount, p.OCRConfidence, p.ImageAreaRatio); err != nil {
 			s.failProcessing(ctx, doc.ID, runID, err)
 			return
 		}

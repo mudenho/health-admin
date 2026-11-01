@@ -144,3 +144,7 @@ The research UI supports the first text-only baseline:
 - stored metrics: accuracy, macro precision/recall/F1, per-class metrics, confusion matrix, confidence, and per-document predictions
 
 The `TEST` split should remain untouched until the candidate method has been selected.
+
+## Hybrid OCR parser (v3)
+
+The document processor now detects sparse native-text layers over page-sized images and runs OCR on those pages instead of assuming that any native text means the page is fully digital. Page-level extraction diagnostics are persisted, and the Research screen can reprocess an entire dataset sequentially before rerunning experiments. See `docs/research/HYBRID_OCR_PARSER_V3.md`.

@@ -6,15 +6,26 @@ from pytesseract import Output
 from PIL import Image
 from pydantic import BaseModel, Field
 from typing import Any
+import re
 
 from baseline import TextSample, run_text_baseline
 
-app = FastAPI(title="Health Admin Document Intelligence", version="0.3.0")
+app = FastAPI(title="Health Admin Document Intelligence", version="0.4.0")
+
+# A PDF page can contain a tiny native text layer (headers/page numbers) while
+# the actual page content lives in a large embedded image. The earlier parser
+# treated >=20 native characters as "digital", which silently skipped OCR on
+# those hybrid pages. These thresholds intentionally favor OCR when native
+# content is sparse or clearly incomplete.
+MIN_NATIVE_WORDS = 40
+LARGE_IMAGE_AREA_RATIO = 0.50
+MIN_NATIVE_WORDS_WITH_LARGE_IMAGE = 100
+OCR_RENDER_SCALE = 2.0
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "parser_version": "v3-hybrid-ocr"}
 
 
 def normalize_box(x1: float, y1: float, x2: float, y2: float, width: float, height: float):
@@ -53,15 +64,46 @@ def native_words(page, width: float, height: float):
     return elements
 
 
+def page_image_area_ratio(page) -> float:
+    """Approximate how much of the page is covered by embedded raster images.
+
+    Sum is capped at 1.0. This deliberately errs on the side of flagging pages
+    containing a large page-sized scan; exact union geometry is unnecessary for
+    the hybrid-page heuristic.
+    """
+    page_area = float(page.rect.width * page.rect.height)
+    if page_area <= 0:
+        return 0.0
+    image_area = 0.0
+    seen = set()
+    for image_info in page.get_images(full=True):
+        xref = image_info[0]
+        try:
+            rects = page.get_image_rects(xref)
+        except Exception:
+            rects = []
+        for rect in rects:
+            clipped = rect & page.rect
+            if clipped.is_empty:
+                continue
+            key = (round(clipped.x0, 2), round(clipped.y0, 2), round(clipped.x1, 2), round(clipped.y1, 2))
+            if key in seen:
+                continue
+            seen.add(key)
+            image_area += float(clipped.width * clipped.height)
+    return max(0.0, min(1.0, image_area / page_area))
+
+
 def ocr_page(page, width: float, height: float):
     # A 2x raster gives OCR enough resolution while coordinates are mapped back
     # into the original PDF coordinate system below.
-    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+    pix = page.get_pixmap(matrix=fitz.Matrix(OCR_RENDER_SCALE, OCR_RENDER_SCALE), alpha=False)
     image = Image.open(BytesIO(pix.tobytes("png")))
     data = pytesseract.image_to_data(image, output_type=Output.DICT)
 
     elements = []
     words = []
+    confidences = []
     order = 0
     for i, raw_text in enumerate(data.get("text", [])):
         text = (raw_text or "").strip()
@@ -98,13 +140,83 @@ def ocr_page(page, width: float, height: float):
             "word_number": int(data.get("word_num", [0])[i]),
         })
         words.append(text)
+        confidences.append(max(0.0, min(1.0, conf_raw / 100.0)))
         order += 1
 
-    # Keep pytesseract's normal textual reconstruction for the existing text baseline.
     text = pytesseract.image_to_string(image).strip()
     if not text and words:
         text = " ".join(words)
-    return text, elements
+    avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0
+    return text, elements, avg_confidence
+
+
+def normalize_line_for_compare(value: str) -> str:
+    return re.sub(r"\W+", " ", value.lower()).strip()
+
+
+def merge_hybrid_text(native_text: str, ocr_text: str) -> str:
+    """Prefer the reconstructed OCR page, preserving native-only lines if OCR missed them."""
+    if not ocr_text.strip():
+        return native_text.strip()
+    if not native_text.strip():
+        return ocr_text.strip()
+
+    ocr_norm = normalize_line_for_compare(ocr_text)
+    extras = []
+    for line in native_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        norm = normalize_line_for_compare(line)
+        if norm and norm not in ocr_norm:
+            extras.append(line)
+    if not extras:
+        return ocr_text.strip()
+    return (ocr_text.strip() + "\n\n[NATIVE TEXT NOT RECOVERED BY OCR]\n" + "\n".join(extras)).strip()
+
+
+def boxes_overlap(a: dict, b: dict) -> bool:
+    ax1, ay1, ax2, ay2 = a["x1_normalized"], a["y1_normalized"], a["x2_normalized"], a["y2_normalized"]
+    bx1, by1, bx2, by2 = b["x1_normalized"], b["y1_normalized"], b["x2_normalized"], b["y2_normalized"]
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    if ix2 <= ix1 or iy2 <= iy1:
+        return False
+    inter = (ix2 - ix1) * (iy2 - iy1)
+    a_area = max(1e-9, (ax2 - ax1) * (ay2 - ay1))
+    b_area = max(1e-9, (bx2 - bx1) * (by2 - by1))
+    return inter / min(a_area, b_area) >= 0.40
+
+
+def merge_hybrid_elements(native_elements: list[dict], ocr_elements: list[dict]):
+    """Keep OCR as the reconstructed page and add only native words OCR missed.
+
+    This prevents a hybrid page from storing duplicate words at almost identical
+    coordinates while still preserving exact native words that OCR failed to see.
+    """
+    merged = list(ocr_elements)
+    for native in native_elements:
+        ntext = normalize_line_for_compare(native["text"])
+        duplicate = False
+        for ocr in ocr_elements:
+            if ntext == normalize_line_for_compare(ocr["text"]) and boxes_overlap(native, ocr):
+                duplicate = True
+                break
+        if not duplicate:
+            merged.append(native)
+
+    merged.sort(key=lambda e: (round(e["y1_normalized"], 4), round(e["x1_normalized"], 4)))
+    for order, element in enumerate(merged):
+        element["order"] = order
+    return merged
+
+
+def should_run_ocr(native_word_count: int, image_area_ratio: float) -> bool:
+    if native_word_count < MIN_NATIVE_WORDS:
+        return True
+    if image_area_ratio >= LARGE_IMAGE_AREA_RATIO and native_word_count < MIN_NATIVE_WORDS_WITH_LARGE_IMAGE:
+        return True
+    return False
 
 
 @app.post("/v1/process")
@@ -119,45 +231,61 @@ async def process(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=f"Invalid PDF: {exc}")
 
     pages = []
-    native_pages = 0
-    ocr_pages = 0
+    page_sources = []
 
     for idx, page in enumerate(doc):
         rect = page.rect
         width = float(rect.width)
         height = float(rect.height)
         native_text = page.get_text("text").strip()
+        native_elements = native_words(page, width, height)
+        native_word_count = len(native_elements)
+        image_ratio = page_image_area_ratio(page)
 
-        if len(native_text) >= 20:
-            text = native_text
-            elements = native_words(page, width, height)
-            page_source = "NATIVE_TEXT"
-            native_pages += 1
+        if should_run_ocr(native_word_count, image_ratio):
+            ocr_text, ocr_elements, ocr_confidence = ocr_page(page, width, height)
+            if native_word_count > 0:
+                text = merge_hybrid_text(native_text, ocr_text)
+                elements = merge_hybrid_elements(native_elements, ocr_elements)
+                page_source = "HYBRID"
+            else:
+                text = ocr_text
+                elements = ocr_elements
+                page_source = "OCR"
+            ocr_word_count = len(ocr_elements)
         else:
-            text, elements = ocr_page(page, width, height)
-            page_source = "OCR"
-            ocr_pages += 1
+            text = native_text
+            elements = native_elements
+            page_source = "NATIVE_TEXT"
+            ocr_word_count = 0
+            ocr_confidence = None
 
+        page_sources.append(page_source)
         pages.append({
             "page_number": idx + 1,
             "text": text,
             "width": width,
             "height": height,
             "extraction_source": page_source,
+            "native_word_count": native_word_count,
+            "ocr_word_count": ocr_word_count,
+            "ocr_confidence": ocr_confidence,
+            "image_area_ratio": image_ratio,
             "elements": elements,
         })
 
-    if native_pages and ocr_pages:
-        source_type = "MIXED_PDF"
-    elif native_pages:
+    unique_sources = set(page_sources)
+    if unique_sources == {"NATIVE_TEXT"}:
         source_type = "DIGITAL_PDF"
-    else:
+    elif unique_sources == {"OCR"}:
         source_type = "SCANNED_PDF"
+    else:
+        source_type = "MIXED_PDF"
 
     return {
         "page_count": len(pages),
         "source_type": source_type,
-        "layout_version": "v1",
+        "layout_version": "v2-hybrid-ocr",
         "pages": pages,
     }
 

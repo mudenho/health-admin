@@ -21,6 +21,11 @@ type Page = {
   text: string
   width?: number
   height?: number
+  extraction_source?: 'NATIVE_TEXT' | 'OCR' | 'HYBRID'
+  native_word_count?: number
+  ocr_word_count?: number
+  ocr_confidence?: number
+  image_area_ratio?: number
 }
 
 type GTField = {
@@ -265,7 +270,16 @@ export default function DocumentPage({ params }: { params: Promise<{ id: string 
             {pages.length
               ? pages.map((p) => (
                   <div key={p.page_number}>
-                    <b>Page {p.page_number}</b>{'\n'}
+                    <b>Page {p.page_number}</b>
+                    {p.extraction_source && (
+                      <span className="muted" style={{ marginLeft: 8 }}>
+                        {p.extraction_source}
+                        {p.native_word_count != null ? ` · native ${p.native_word_count}` : ''}
+                        {p.ocr_word_count ? ` · OCR ${p.ocr_word_count}` : ''}
+                        {p.image_area_ratio != null ? ` · image ${(p.image_area_ratio * 100).toFixed(0)}%` : ''}
+                        {p.ocr_confidence != null ? ` · OCR conf ${(p.ocr_confidence * 100).toFixed(0)}%` : ''}
+                      </span>
+                    )}{'\n'}
                     {p.text}{'\n\n'}
                   </div>
                 ))

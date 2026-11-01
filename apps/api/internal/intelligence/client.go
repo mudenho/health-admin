@@ -29,6 +29,10 @@ type Page struct {
 	Width            float64   `json:"width"`
 	Height           float64   `json:"height"`
 	ExtractionSource string    `json:"extraction_source"`
+	NativeWordCount  int       `json:"native_word_count"`
+	OCRWordCount     int       `json:"ocr_word_count"`
+	OCRConfidence    *float64  `json:"ocr_confidence"`
+	ImageAreaRatio   float64   `json:"image_area_ratio"`
 	Elements         []Element `json:"elements"`
 }
 

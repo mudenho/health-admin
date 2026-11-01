@@ -18,10 +18,15 @@ type Document struct {
 }
 
 type DocumentPage struct {
-	PageNumber int     `json:"page_number"`
-	Text       string  `json:"text"`
-	Width      float64 `json:"width,omitempty"`
-	Height     float64 `json:"height,omitempty"`
+	PageNumber       int      `json:"page_number"`
+	Text             string   `json:"text"`
+	Width            float64  `json:"width,omitempty"`
+	Height           float64  `json:"height,omitempty"`
+	ExtractionSource *string  `json:"extraction_source,omitempty"`
+	NativeWordCount  *int     `json:"native_word_count,omitempty"`
+	OCRWordCount     *int     `json:"ocr_word_count,omitempty"`
+	OCRConfidence    *float64 `json:"ocr_confidence,omitempty"`
+	ImageAreaRatio   *float64 `json:"image_area_ratio,omitempty"`
 }
 
 type DocumentElement struct {
