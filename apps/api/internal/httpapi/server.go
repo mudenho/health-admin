@@ -28,7 +28,9 @@ type Server struct {
 }
 
 func New(db *sql.DB, store *storage.Store, intel *intelligence.Client, cfg config.Config) *Server {
-	return &Server{db: db, store: store, intel: intel, cfg: cfg}
+	s := &Server{db: db, store: store, intel: intel, cfg: cfg}
+	go s.resumeMultimodalExperiments()
+	return s
 }
 
 func (s *Server) Router() *gin.Engine {
@@ -82,6 +84,8 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/experiments/:id/run-text-baseline", s.runTextBaselineExperiment)
 	v1.POST("/experiments/:id/run-layout-baseline", s.runLayoutBaselineExperiment)
 	v1.POST("/experiments/:id/run-multimodal", s.runMultimodalExperiment)
+	v1.GET("/experiments/:id/multimodal-progress", s.getMultimodalProgress)
+	v1.POST("/experiments/:id/retry-multimodal", s.retryMultimodalFailures)
 	v1.GET("/experiments/:id/classification-results", s.getClassificationExperimentResults)
 	v1.POST("/extraction-results", s.createExtractionResults)
 	v1.GET("/extraction-results", s.listExtractionResults)

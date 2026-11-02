@@ -162,3 +162,6 @@ GEMINI_MODEL=gemini-3.8-flash
 The key is passed only to the `intelligence` container. Do not commit it. Use only the public, synthetic, or de-identified research corpus; do not send real patient PHI to an external model API.
 
 After startup, use **EXP-003 multimodal preset** on the Research page, register the experiment, and run VALIDATION. TEST remains untouched until model selection.
+
+## EXP-003 background execution
+Multimodal validation is asynchronous and persisted in MySQL. The Research UI shows per-experiment progress and supports retrying failed documents without resending completed predictions. See `docs/research/EXP_003_ASYNC_EXECUTION.md`.

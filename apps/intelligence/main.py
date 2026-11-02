@@ -396,5 +396,7 @@ def classify_multimodal_zero_shot(request: MultimodalClassificationRequest):
             for s in request.eval_samples
         ]
         return run_multimodal_zero_shot(samples, request.configuration)
-    except (ValueError, RuntimeError) as exc:
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc

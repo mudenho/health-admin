@@ -58,13 +58,14 @@ class MultimodalSample:
 
 
 def _extract_output_text(payload: dict[str, Any]) -> str:
-    # Interactions API responses expose model output inside steps. Be liberal in
-    # what we accept so small response-shape additions do not break the study.
-    for step in reversed(payload.get("steps") or []):
-        for item in step.get("content") or []:
-            text = item.get("text")
+    # GenerateContent responses return text in candidates[].content.parts[].text.
+    for candidate in payload.get("candidates") or []:
+        content = candidate.get("content") or {}
+        for part in content.get("parts") or []:
+            text = part.get("text")
             if isinstance(text, str) and text.strip():
                 return text.strip()
+    # Keep a small compatibility fallback for any future response wrappers.
     for key in ("output_text", "text"):
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
@@ -95,17 +96,26 @@ def classify_pdf_with_gemini(pdf_bytes: bytes, model: str, api_key: str, timeout
         raise ValueError("multimodal classifier requires a PDF")
 
     request_payload = {
-        "model": model,
-        "input": [
+        "contents": [
             {
-                "type": "document",
-                "data": base64.b64encode(pdf_bytes).decode("ascii"),
-                "mime_type": "application/pdf",
-            },
-            {"type": "text", "text": CLASSIFICATION_PROMPT},
+                "role": "user",
+                "parts": [
+                    {
+                        "inline_data": {
+                            "mime_type": "application/pdf",
+                            "data": base64.b64encode(pdf_bytes).decode("ascii"),
+                        }
+                    },
+                    {"text": CLASSIFICATION_PROMPT},
+                ],
+            }
         ],
+        "generationConfig": {
+            "responseMimeType": "application/json"
+        },
     }
-    api_url = os.environ.get("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta/interactions")
+    api_base = os.environ.get("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+    api_url = f"{api_base}/models/{model}:generateContent"
     req = urllib.request.Request(
         api_url,
         data=json.dumps(request_payload).encode("utf-8"),
@@ -131,7 +141,7 @@ def classify_pdf_with_gemini(pdf_bytes: bytes, model: str, api_key: str, timeout
         confidence = 0.0
     confidence = max(0.0, min(1.0, confidence))
     reason = str(parsed.get("reason", "")).strip()
-    usage = payload.get("usage") or payload.get("usage_metadata") or {}
+    usage = payload.get("usageMetadata") or payload.get("usage_metadata") or {}
     return {
         "document_type": label,
         "confidence": confidence,

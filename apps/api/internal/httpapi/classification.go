@@ -3,15 +3,15 @@ package httpapi
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 
+	"health-admin/apps/api/internal/intelligence"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"health-admin/apps/api/internal/intelligence"
 )
 
 type runTextBaselineInput struct {
@@ -578,83 +578,13 @@ func (s *Server) runMultimodalExperiment(c *gin.Context) {
 		return
 	}
 
-	var datasetID, status, pipelineName string
-	var cfgBytes []byte
-	err := s.db.QueryRowContext(c, `SELECT dataset_id,status,pipeline_name,COALESCE(configuration_json,JSON_OBJECT()) FROM experiments WHERE id=?`, experimentID).Scan(&datasetID, &status, &pipelineName, &cfgBytes)
-	if err == sql.ErrNoRows {
-		c.JSON(404, gin.H{"error": "experiment not found"})
-		return
-	}
+	progress, err := s.queueMultimodalExperiment(c.Request.Context(), experimentID, in.EvaluationSplit, false)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "database query failed"})
+		writeMultimodalQueueError(c, err)
 		return
 	}
-	if status == "RUNNING" {
-		c.JSON(409, gin.H{"error": "experiment is already running"})
-		return
-	}
-	if pipelineName != "multimodal_zero_shot" {
-		c.JSON(422, gin.H{"error": "experiment pipeline must be multimodal_zero_shot"})
-		return
-	}
-
-	var cfg map[string]any
-	if len(cfgBytes) > 0 {
-		_ = json.Unmarshal(cfgBytes, &cfg)
-	}
-	if cfg == nil {
-		cfg = map[string]any{}
-	}
-
-	eval, err := s.loadMultimodalClassificationSamples(c, datasetID, in.EvaluationSplit)
-	if err != nil {
-		c.JSON(500, gin.H{"error": "failed to load evaluation samples"})
-		return
-	}
-	if len(eval) == 0 {
-		c.JSON(422, gin.H{"error": "no ready documents in " + in.EvaluationSplit + " split"})
-		return
-	}
-
-	request := intelligence.MultimodalClassificationRequest{Configuration: cfg}
-	for _, sample := range eval {
-		r, err := s.store.Get(c, sample.StorageKey)
-		if err != nil {
-			c.JSON(500, gin.H{"error": "failed to load document from object storage"})
-			return
-		}
-		data, readErr := io.ReadAll(io.LimitReader(r, s.cfg.MaxUploadBytes+1))
-		_ = r.Close()
-		if readErr != nil {
-			c.JSON(500, gin.H{"error": "failed to read document from object storage"})
-			return
-		}
-		if int64(len(data)) > s.cfg.MaxUploadBytes {
-			c.JSON(422, gin.H{"error": "document exceeds configured upload limit"})
-			return
-		}
-		request.EvalSamples = append(request.EvalSamples, intelligence.MultimodalSample{
-			DocumentID: sample.DocumentID, Filename: sample.Filename, PDFBase64: base64.StdEncoding.EncodeToString(data), Label: sample.Label,
-		})
-	}
-
-	_, _ = s.db.ExecContext(c, `UPDATE experiments SET status='RUNNING',started_at=NOW(6),completed_at=NULL WHERE id=?`, experimentID)
-	result, err := s.intel.RunMultimodalZeroShot(c, request)
-	if err != nil {
-		s.failExperiment(c, experimentID, err)
-		c.JSON(502, gin.H{"error": err.Error()})
-		return
-	}
-	if err := s.persistClassificationExperiment(c, experimentID, in.EvaluationSplit, result); err != nil {
-		s.failExperiment(c, experimentID, err)
-		c.JSON(500, gin.H{"error": "failed to persist experiment results"})
-		return
-	}
-	c.JSON(200, gin.H{
-		"experiment_id": experimentID, "evaluation_split": in.EvaluationSplit,
-		"training_samples": 0, "evaluation_samples": result.Evaluation.SampleCount,
-		"accuracy": result.Evaluation.Accuracy, "macro_f1": result.Evaluation.MacroF1, "status": "COMPLETED",
-	})
+	go s.processMultimodalExperiment(context.Background(), experimentID)
+	c.JSON(202, progress)
 }
 
 func (s *Server) loadMultimodalClassificationSamples(ctx context.Context, datasetID, split string) ([]multimodalClassificationSample, error) {
