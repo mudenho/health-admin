@@ -148,3 +148,17 @@ The `TEST` split should remain untouched until the candidate method has been sel
 ## Hybrid OCR parser (v3)
 
 The document processor now detects sparse native-text layers over page-sized images and runs OCR on those pages instead of assuming that any native text means the page is fully digital. Page-level extraction diagnostics are persisted, and the Research screen can reprocess an entire dataset sequentially before rerunning experiments. See `docs/research/HYBRID_OCR_PARSER_V3.md`.
+
+
+## EXP-003 multimodal classification
+
+EXP-003 uses the Google Gemini API to classify the original validation PDFs directly (zero-shot). Add a Gemini API key to your local `.env` before starting the stack:
+
+```env
+GEMINI_API_KEY=your_key_here
+GEMINI_MODEL=gemini-3.8-flash
+```
+
+The key is passed only to the `intelligence` container. Do not commit it. Use only the public, synthetic, or de-identified research corpus; do not send real patient PHI to an external model API.
+
+After startup, use **EXP-003 multimodal preset** on the Research page, register the experiment, and run VALIDATION. TEST remains untouched until model selection.

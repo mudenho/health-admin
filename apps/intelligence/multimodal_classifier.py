@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, precision_recall_fscore_support
+
+LABELS = ["CLAIM_DENIAL", "EOB", "MEDICAL_BILL", "OTHER"]
+
+PROMPT_VERSION = "health-admin-doc-classification-v1"
+
+CLASSIFICATION_PROMPT = """You are classifying one U.S. healthcare administrative PDF for a research study.
+Use the entire document, including visual layout, headings, tables, and text.
+Choose exactly one class based on the document's PRIMARY communicative purpose:
+
+EOB
+- Issued by an insurer/health plan to explain how a claim was processed.
+- Commonly shows billed/allowed amounts, plan payment, adjustments, and patient responsibility.
+- An EOB is not itself a provider bill.
+- If an EOB contains a denied line item but is primarily an adjudication summary, classify EOB.
+
+MEDICAL_BILL
+- Issued by a healthcare provider/facility to request payment or account for a patient balance.
+- Common signals include statement, amount/balance due, payment options, provider charges, adjustments, and prior payments.
+
+CLAIM_DENIAL
+- Issued by an insurer/health plan/benefit administrator whose primary purpose is to communicate an adverse benefit, coverage, authorization, medical-necessity, service, prescription, or claim denial.
+- Often gives a denial reason and/or appeal/grievance rights or instructions.
+
+OTHER
+- Healthcare-related administrative/clinical document that is none of the above, such as a Good Faith Estimate, claim form, prior-authorization request form, consent form, clinical/visit summary, receipt, questionnaire, insurance card, or a member/patient appeal letter written in response to a denial.
+
+Important rules:
+1. Classify the document type, not merely whether the word 'denied' appears.
+2. Distinguish insurer adjudication/explanation (EOB) from provider collection/request for payment (MEDICAL_BILL).
+3. A member appeal letter is OTHER; an insurer denial notice is CLAIM_DENIAL.
+4. Use visual relationships such as table headers/values and section headings when they clarify meaning.
+5. Do not infer facts that are not present in the PDF.
+
+Return ONLY valid JSON with exactly these keys:
+{"document_type":"EOB|MEDICAL_BILL|CLAIM_DENIAL|OTHER","confidence":0.0,"reason":"brief reason grounded in the document"}
+Confidence must be a number from 0 to 1. Do not use markdown fences.
+"""
+
+
+@dataclass(frozen=True)
+class MultimodalSample:
+    document_id: str
+    filename: str
+    pdf_bytes: bytes
+    label: str
+
+
+def _extract_output_text(payload: dict[str, Any]) -> str:
+    # Interactions API responses expose model output inside steps. Be liberal in
+    # what we accept so small response-shape additions do not break the study.
+    for step in reversed(payload.get("steps") or []):
+        for item in step.get("content") or []:
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                return text.strip()
+    for key in ("output_text", "text"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    raise ValueError("Gemini response did not contain text output")
+
+
+def _parse_json_object(text: str) -> dict[str, Any]:
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        value = json.loads(cleaned)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if not match:
+            raise ValueError(f"model output was not JSON: {text[:300]}")
+        value = json.loads(match.group(0))
+    if not isinstance(value, dict):
+        raise ValueError("model output JSON must be an object")
+    return value
+
+
+def classify_pdf_with_gemini(pdf_bytes: bytes, model: str, api_key: str, timeout_seconds: int = 120) -> dict[str, Any]:
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY is not configured")
+    if not pdf_bytes.startswith(b"%PDF-"):
+        raise ValueError("multimodal classifier requires a PDF")
+
+    request_payload = {
+        "model": model,
+        "input": [
+            {
+                "type": "document",
+                "data": base64.b64encode(pdf_bytes).decode("ascii"),
+                "mime_type": "application/pdf",
+            },
+            {"type": "text", "text": CLASSIFICATION_PROMPT},
+        ],
+    }
+    api_url = os.environ.get("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta/interactions")
+    req = urllib.request.Request(
+        api_url,
+        data=json.dumps(request_payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:2000]
+        raise RuntimeError(f"Gemini returned HTTP {exc.code}: {body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Gemini request failed: {exc.reason}") from exc
+
+    parsed = _parse_json_object(_extract_output_text(payload))
+    label = str(parsed.get("document_type", "")).strip().upper()
+    if label not in LABELS:
+        raise ValueError(f"Gemini returned invalid document_type {label!r}")
+    try:
+        confidence = float(parsed.get("confidence", 0.0))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    confidence = max(0.0, min(1.0, confidence))
+    reason = str(parsed.get("reason", "")).strip()
+    usage = payload.get("usage") or payload.get("usage_metadata") or {}
+    return {
+        "document_type": label,
+        "confidence": confidence,
+        "reason": reason,
+        "usage": usage,
+    }
+
+
+def run_multimodal_zero_shot(
+    eval_samples: list[MultimodalSample],
+    configuration: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not eval_samples:
+        raise ValueError("evaluation split has no samples")
+
+    cfg = dict(configuration or {})
+    model = str(cfg.get("model") or os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash")
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    timeout_seconds = int(cfg.get("request_timeout_seconds", 120))
+
+    predictions: list[dict[str, Any]] = []
+    y_true: list[str] = []
+    y_pred: list[str] = []
+    total_usage: dict[str, float] = {}
+
+    for sample in eval_samples:
+        result = classify_pdf_with_gemini(sample.pdf_bytes, model, api_key, timeout_seconds)
+        pred = result["document_type"]
+        y_true.append(sample.label)
+        y_pred.append(pred)
+        predictions.append(
+            {
+                "document_id": sample.document_id,
+                "actual_class": sample.label,
+                "predicted_class": pred,
+                "confidence": result["confidence"],
+                "correct": pred == sample.label,
+                "reason": result["reason"],
+            }
+        )
+        usage = result.get("usage") or {}
+        if isinstance(usage, dict):
+            for key, value in usage.items():
+                if isinstance(value, (int, float)):
+                    total_usage[key] = total_usage.get(key, 0.0) + float(value)
+
+    label_order = sorted(set(LABELS) | set(y_true) | set(y_pred))
+    cm = confusion_matrix(y_true, y_pred, labels=label_order).tolist()
+    accuracy = float(accuracy_score(y_true, y_pred))
+    macro_precision, macro_recall, macro_f1, _ = precision_recall_fscore_support(
+        y_true, y_pred, labels=label_order, average="macro", zero_division=0
+    )
+    report = classification_report(
+        y_true, y_pred, labels=label_order, output_dict=True, zero_division=0
+    )
+    per_class: dict[str, Any] = {}
+    for label in label_order:
+        row = report.get(label, {})
+        per_class[label] = {
+            "precision": float(row.get("precision", 0.0)),
+            "recall": float(row.get("recall", 0.0)),
+            "f1": float(row.get("f1-score", 0.0)),
+            "support": int(row.get("support", 0)),
+        }
+
+    eval_counts: dict[str, int] = {}
+    for sample in eval_samples:
+        eval_counts[sample.label] = eval_counts.get(sample.label, 0) + 1
+
+    return {
+        "model": {
+            "name": model,
+            "provider": "Google Gemini API",
+            "mode": "zero-shot multimodal PDF classification",
+            "prompt_version": PROMPT_VERSION,
+            "training_documents_used": 0,
+            "configuration": {k: v for k, v in cfg.items() if k != "api_key"},
+            "usage": total_usage,
+            "confidence_note": "Confidence is model-reported and is not probability-calibrated.",
+        },
+        "training": {"sample_count": 0, "class_counts": {}},
+        "evaluation": {
+            "sample_count": len(eval_samples),
+            "class_counts": dict(sorted(eval_counts.items())),
+            "accuracy": accuracy,
+            "macro_precision": float(macro_precision),
+            "macro_recall": float(macro_recall),
+            "macro_f1": float(macro_f1),
+            "label_order": label_order,
+            "confusion_matrix": cm,
+            "per_class": per_class,
+        },
+        "predictions": predictions,
+    }

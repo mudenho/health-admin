@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,11 @@ type classificationSample struct {
 	Filename   string
 	Text       string
 	Label      string
+}
+
+type layoutClassificationSample struct {
+	classificationSample
+	Elements []intelligence.LayoutElement
 }
 
 func (s *Server) runTextBaselineExperiment(c *gin.Context) {
@@ -414,4 +420,266 @@ func (s *Server) validateDatasetForClassification(c *gin.Context) {
 	})
 }
 
+func (s *Server) runLayoutBaselineExperiment(c *gin.Context) {
+	experimentID := c.Param("id")
+	var in runTextBaselineInput
+	if err := c.ShouldBindJSON(&in); err != nil && err != io.EOF {
+		c.JSON(400, gin.H{"error": "invalid request body"})
+		return
+	}
+	if in.EvaluationSplit == "" {
+		in.EvaluationSplit = "VALIDATION"
+	}
+	if in.EvaluationSplit != "VALIDATION" && in.EvaluationSplit != "TEST" {
+		c.JSON(400, gin.H{"error": "evaluation_split must be VALIDATION or TEST"})
+		return
+	}
+
+	var datasetID, status, pipelineName string
+	var cfgBytes []byte
+	err := s.db.QueryRowContext(c, `SELECT dataset_id,status,pipeline_name,COALESCE(configuration_json,JSON_OBJECT()) FROM experiments WHERE id=?`, experimentID).Scan(&datasetID, &status, &pipelineName, &cfgBytes)
+	if err == sql.ErrNoRows {
+		c.JSON(404, gin.H{"error": "experiment not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "database query failed"})
+		return
+	}
+	if status == "RUNNING" {
+		c.JSON(409, gin.H{"error": "experiment is already running"})
+		return
+	}
+	if pipelineName != "layout_tfidf_logreg" {
+		c.JSON(422, gin.H{"error": "experiment pipeline must be layout_tfidf_logreg"})
+		return
+	}
+
+	var cfg map[string]any
+	if len(cfgBytes) > 0 {
+		_ = json.Unmarshal(cfgBytes, &cfg)
+	}
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+
+	train, err := s.loadLayoutClassificationSamples(c, datasetID, "DEVELOPMENT")
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to load development layout samples"})
+		return
+	}
+	eval, err := s.loadLayoutClassificationSamples(c, datasetID, in.EvaluationSplit)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to load evaluation layout samples"})
+		return
+	}
+	if len(train) == 0 || len(eval) == 0 {
+		c.JSON(422, gin.H{"error": "layout experiment requires ready documents with stored layout elements in both splits"})
+		return
+	}
+	classSet := map[string]bool{}
+	for _, sample := range train {
+		classSet[sample.Label] = true
+	}
+	if len(classSet) < 2 {
+		c.JSON(422, gin.H{"error": "DEVELOPMENT split must contain at least two document classes"})
+		return
+	}
+
+	_, _ = s.db.ExecContext(c, `UPDATE experiments SET status='RUNNING',started_at=NOW(6),completed_at=NULL WHERE id=?`, experimentID)
+	request := intelligence.LayoutBaselineRequest{Configuration: cfg}
+	for _, sample := range train {
+		request.TrainSamples = append(request.TrainSamples, intelligence.LayoutBaselineSample{
+			DocumentID: sample.DocumentID, Text: sample.Text, Label: sample.Label, Elements: sample.Elements,
+		})
+	}
+	for _, sample := range eval {
+		request.EvalSamples = append(request.EvalSamples, intelligence.LayoutBaselineSample{
+			DocumentID: sample.DocumentID, Text: sample.Text, Label: sample.Label, Elements: sample.Elements,
+		})
+	}
+
+	result, err := s.intel.RunLayoutBaseline(c, request)
+	if err != nil {
+		s.failExperiment(c, experimentID, err)
+		c.JSON(502, gin.H{"error": err.Error()})
+		return
+	}
+	if err := s.persistClassificationExperiment(c, experimentID, in.EvaluationSplit, result); err != nil {
+		s.failExperiment(c, experimentID, err)
+		c.JSON(500, gin.H{"error": "failed to persist experiment results"})
+		return
+	}
+	c.JSON(200, gin.H{
+		"experiment_id": experimentID, "evaluation_split": in.EvaluationSplit,
+		"training_samples": result.Training.SampleCount, "evaluation_samples": result.Evaluation.SampleCount,
+		"accuracy": result.Evaluation.Accuracy, "macro_f1": result.Evaluation.MacroF1, "status": "COMPLETED",
+	})
+}
+
+func (s *Server) loadLayoutClassificationSamples(ctx context.Context, datasetID, split string) ([]layoutClassificationSample, error) {
+	base, err := s.loadClassificationSamples(ctx, datasetID, split)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]layoutClassificationSample, 0, len(base))
+	for _, sample := range base {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT page_number,text,x1_normalized,y1_normalized,x2_normalized,y2_normalized
+			FROM document_elements
+			WHERE document_id=?
+			ORDER BY page_number,element_order`, sample.DocumentID)
+		if err != nil {
+			return nil, err
+		}
+		var elements []intelligence.LayoutElement
+		for rows.Next() {
+			var e intelligence.LayoutElement
+			if err := rows.Scan(&e.PageNumber, &e.Text, &e.X1Normalized, &e.Y1Normalized, &e.X2Normalized, &e.Y2Normalized); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			elements = append(elements, e)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		if len(elements) == 0 {
+			continue
+		}
+		out = append(out, layoutClassificationSample{classificationSample: sample, Elements: elements})
+	}
+	return out, nil
+}
+
 var _ = fmt.Sprintf
+
+type multimodalClassificationSample struct {
+	DocumentID string
+	Filename   string
+	StorageKey string
+	Label      string
+}
+
+func (s *Server) runMultimodalExperiment(c *gin.Context) {
+	experimentID := c.Param("id")
+	var in runTextBaselineInput
+	if err := c.ShouldBindJSON(&in); err != nil && err != io.EOF {
+		c.JSON(400, gin.H{"error": "invalid request body"})
+		return
+	}
+	if in.EvaluationSplit == "" {
+		in.EvaluationSplit = "VALIDATION"
+	}
+	if in.EvaluationSplit != "VALIDATION" && in.EvaluationSplit != "TEST" {
+		c.JSON(400, gin.H{"error": "evaluation_split must be VALIDATION or TEST"})
+		return
+	}
+
+	var datasetID, status, pipelineName string
+	var cfgBytes []byte
+	err := s.db.QueryRowContext(c, `SELECT dataset_id,status,pipeline_name,COALESCE(configuration_json,JSON_OBJECT()) FROM experiments WHERE id=?`, experimentID).Scan(&datasetID, &status, &pipelineName, &cfgBytes)
+	if err == sql.ErrNoRows {
+		c.JSON(404, gin.H{"error": "experiment not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "database query failed"})
+		return
+	}
+	if status == "RUNNING" {
+		c.JSON(409, gin.H{"error": "experiment is already running"})
+		return
+	}
+	if pipelineName != "multimodal_zero_shot" {
+		c.JSON(422, gin.H{"error": "experiment pipeline must be multimodal_zero_shot"})
+		return
+	}
+
+	var cfg map[string]any
+	if len(cfgBytes) > 0 {
+		_ = json.Unmarshal(cfgBytes, &cfg)
+	}
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+
+	eval, err := s.loadMultimodalClassificationSamples(c, datasetID, in.EvaluationSplit)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to load evaluation samples"})
+		return
+	}
+	if len(eval) == 0 {
+		c.JSON(422, gin.H{"error": "no ready documents in " + in.EvaluationSplit + " split"})
+		return
+	}
+
+	request := intelligence.MultimodalClassificationRequest{Configuration: cfg}
+	for _, sample := range eval {
+		r, err := s.store.Get(c, sample.StorageKey)
+		if err != nil {
+			c.JSON(500, gin.H{"error": "failed to load document from object storage"})
+			return
+		}
+		data, readErr := io.ReadAll(io.LimitReader(r, s.cfg.MaxUploadBytes+1))
+		_ = r.Close()
+		if readErr != nil {
+			c.JSON(500, gin.H{"error": "failed to read document from object storage"})
+			return
+		}
+		if int64(len(data)) > s.cfg.MaxUploadBytes {
+			c.JSON(422, gin.H{"error": "document exceeds configured upload limit"})
+			return
+		}
+		request.EvalSamples = append(request.EvalSamples, intelligence.MultimodalSample{
+			DocumentID: sample.DocumentID, Filename: sample.Filename, PDFBase64: base64.StdEncoding.EncodeToString(data), Label: sample.Label,
+		})
+	}
+
+	_, _ = s.db.ExecContext(c, `UPDATE experiments SET status='RUNNING',started_at=NOW(6),completed_at=NULL WHERE id=?`, experimentID)
+	result, err := s.intel.RunMultimodalZeroShot(c, request)
+	if err != nil {
+		s.failExperiment(c, experimentID, err)
+		c.JSON(502, gin.H{"error": err.Error()})
+		return
+	}
+	if err := s.persistClassificationExperiment(c, experimentID, in.EvaluationSplit, result); err != nil {
+		s.failExperiment(c, experimentID, err)
+		c.JSON(500, gin.H{"error": "failed to persist experiment results"})
+		return
+	}
+	c.JSON(200, gin.H{
+		"experiment_id": experimentID, "evaluation_split": in.EvaluationSplit,
+		"training_samples": 0, "evaluation_samples": result.Evaluation.SampleCount,
+		"accuracy": result.Evaluation.Accuracy, "macro_f1": result.Evaluation.MacroF1, "status": "COMPLETED",
+	})
+}
+
+func (s *Server) loadMultimodalClassificationSamples(ctx context.Context, datasetID, split string) ([]multimodalClassificationSample, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT d.id,d.original_filename,d.storage_key,gt.document_type
+		FROM dataset_documents dd
+		JOIN documents d ON d.id=dd.document_id
+		JOIN document_ground_truth gt ON gt.document_id=d.id
+		JOIN document_research_metadata rm ON rm.document_id=d.id
+		WHERE dd.dataset_id=? AND dd.split=?
+		  AND gt.review_status IN ('REVIEWED','APPROVED')
+		  AND rm.inclusion_status='INCLUDED'
+		  AND d.processing_status='PARSED'
+		ORDER BY d.id`, datasetID, split)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var samples []multimodalClassificationSample
+	for rows.Next() {
+		var sample multimodalClassificationSample
+		if err := rows.Scan(&sample.DocumentID, &sample.Filename, &sample.StorageKey, &sample.Label); err != nil {
+			return nil, err
+		}
+		samples = append(samples, sample)
+	}
+	return samples, rows.Err()
+}

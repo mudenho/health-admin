@@ -56,7 +56,7 @@ type Element struct {
 }
 
 func New(baseURL string) *Client {
-	return &Client{baseURL: baseURL, http: &http.Client{Timeout: 90 * time.Second}}
+	return &Client{baseURL: baseURL, http: &http.Client{Timeout: 30 * time.Minute}}
 }
 
 func (c *Client) Process(ctx context.Context, filename string, r io.Reader) (*ProcessResponse, error) {
@@ -154,6 +154,92 @@ func (c *Client) RunTextBaseline(ctx context.Context, in TextBaselineRequest) (*
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("intelligence baseline returned %s: %s", resp.Status, string(b))
+	}
+	var out TextBaselineResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+type LayoutElement struct {
+	PageNumber   int     `json:"page_number"`
+	Text         string  `json:"text"`
+	X1Normalized float64 `json:"x1_normalized"`
+	Y1Normalized float64 `json:"y1_normalized"`
+	X2Normalized float64 `json:"x2_normalized"`
+	Y2Normalized float64 `json:"y2_normalized"`
+}
+
+type LayoutBaselineSample struct {
+	DocumentID string          `json:"document_id"`
+	Text       string          `json:"text"`
+	Label      string          `json:"label"`
+	Elements   []LayoutElement `json:"elements"`
+}
+
+type LayoutBaselineRequest struct {
+	TrainSamples  []LayoutBaselineSample `json:"train_samples"`
+	EvalSamples   []LayoutBaselineSample `json:"eval_samples"`
+	Configuration map[string]any         `json:"configuration"`
+}
+
+func (c *Client) RunLayoutBaseline(ctx context.Context, in LayoutBaselineRequest) (*TextBaselineResponse, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/classify/layout-baseline", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("intelligence layout baseline returned %s: %s", resp.Status, string(b))
+	}
+	var out TextBaselineResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+type MultimodalSample struct {
+	DocumentID string `json:"document_id"`
+	Filename   string `json:"filename"`
+	PDFBase64  string `json:"pdf_base64"`
+	Label      string `json:"label"`
+}
+
+type MultimodalClassificationRequest struct {
+	EvalSamples   []MultimodalSample `json:"eval_samples"`
+	Configuration map[string]any     `json:"configuration"`
+}
+
+func (c *Client) RunMultimodalZeroShot(ctx context.Context, in MultimodalClassificationRequest) (*TextBaselineResponse, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/classify/multimodal-zero-shot", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		return nil, fmt.Errorf("intelligence multimodal classifier returned %s: %s", resp.Status, string(b))
 	}
 	var out TextBaselineResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {

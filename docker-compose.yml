@@ -19,6 +19,8 @@ services:
       context: ./apps/intelligence
     environment:
       PORT: 7002
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
     ports:
       - "7002:7002"
 

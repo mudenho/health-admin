@@ -3,6 +3,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr &
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py baseline.py ./
+COPY main.py baseline.py layout_baseline.py multimodal_classifier.py ./
 EXPOSE 7002
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "7002"]

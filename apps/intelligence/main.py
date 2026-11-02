@@ -9,6 +9,8 @@ from typing import Any
 import re
 
 from baseline import TextSample, run_text_baseline
+from layout_baseline import LayoutElement, LayoutSample, run_layout_baseline
+from multimodal_classifier import MultimodalSample, run_multimodal_zero_shot
 
 app = FastAPI(title="Health Admin Document Intelligence", version="0.4.0")
 
@@ -312,4 +314,87 @@ def classify_text_baseline(request: TextBaselineRequest):
         )
         return result
     except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class LayoutElementInput(BaseModel):
+    page_number: int
+    text: str
+    x1_normalized: float
+    y1_normalized: float
+    x2_normalized: float
+    y2_normalized: float
+
+
+class LayoutSampleInput(BaseModel):
+    document_id: str
+    text: str
+    label: str
+    elements: list[LayoutElementInput] = Field(min_length=1)
+
+
+class LayoutBaselineRequest(BaseModel):
+    train_samples: list[LayoutSampleInput] = Field(min_length=1)
+    eval_samples: list[LayoutSampleInput] = Field(min_length=1)
+    configuration: dict[str, Any] = Field(default_factory=dict)
+
+
+def _layout_sample(sample: LayoutSampleInput) -> LayoutSample:
+    return LayoutSample(
+        document_id=sample.document_id,
+        text=sample.text,
+        label=sample.label,
+        elements=[
+            LayoutElement(
+                page_number=e.page_number,
+                text=e.text,
+                x1_normalized=e.x1_normalized,
+                y1_normalized=e.y1_normalized,
+                x2_normalized=e.x2_normalized,
+                y2_normalized=e.y2_normalized,
+            )
+            for e in sample.elements
+        ],
+    )
+
+
+@app.post("/v1/classify/layout-baseline")
+def classify_layout_baseline(request: LayoutBaselineRequest):
+    try:
+        return run_layout_baseline(
+            [_layout_sample(s) for s in request.train_samples],
+            [_layout_sample(s) for s in request.eval_samples],
+            request.configuration,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class MultimodalSampleInput(BaseModel):
+    document_id: str
+    filename: str
+    pdf_base64: str
+    label: str
+
+
+class MultimodalClassificationRequest(BaseModel):
+    eval_samples: list[MultimodalSampleInput] = Field(min_length=1)
+    configuration: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/v1/classify/multimodal-zero-shot")
+def classify_multimodal_zero_shot(request: MultimodalClassificationRequest):
+    import base64
+    try:
+        samples = [
+            MultimodalSample(
+                document_id=s.document_id,
+                filename=s.filename,
+                pdf_bytes=base64.b64decode(s.pdf_base64, validate=True),
+                label=s.label,
+            )
+            for s in request.eval_samples
+        ]
+        return run_multimodal_zero_shot(samples, request.configuration)
+    except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
