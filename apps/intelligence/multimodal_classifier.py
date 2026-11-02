@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import re
 import socket
@@ -15,6 +17,34 @@ from sklearn.metrics import accuracy_score, classification_report, confusion_mat
 LABELS = ["CLAIM_DENIAL", "EOB", "MEDICAL_BILL", "OTHER"]
 
 PROMPT_VERSION = "health-admin-doc-classification-v1"
+
+logger = logging.getLogger("health_admin.gemini")
+
+
+def _debug_enabled() -> bool:
+    return os.environ.get("GEMINI_DEBUG_LOG", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _safe_json(value: Any, limit: int = 12000) -> str:
+    try:
+        rendered = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        rendered = repr(value)
+    if len(rendered) > limit:
+        return rendered[:limit] + f"...<truncated {len(rendered)-limit} chars>"
+    return rendered
+
+
+def _debug(event: str, **fields: Any) -> None:
+    if not _debug_enabled():
+        return
+    # Never include API keys or raw PDF/base64 data in fields passed here.
+    logger.warning("gemini_debug event=%s data=%s", event, _safe_json(fields))
+
+
+def _pdf_fingerprint(pdf_bytes: bytes) -> str:
+    return hashlib.sha256(pdf_bytes).hexdigest()[:16]
+
 
 CLASSIFICATION_PROMPT = """You are classifying one U.S. healthcare administrative PDF for a research study.
 Use the entire document, including visual layout, headings, tables, and text.
@@ -91,21 +121,27 @@ def _parse_json_object(text: str) -> dict[str, Any]:
 def _upstream_error(prefix: str, exc: Exception) -> RuntimeError:
     if isinstance(exc, urllib.error.HTTPError):
         try:
-            body = exc.read().decode("utf-8", errors="replace")[:4000]
+            body = exc.read().decode("utf-8", errors="replace")[:12000]
         except Exception:
             body = ""
+        _debug("upstream_http_error", phase=prefix, status=exc.code, reason=str(exc.reason), body=body)
         return RuntimeError(f"{prefix} returned HTTP {exc.code}: {body or exc.reason}")
     if isinstance(exc, urllib.error.URLError):
+        _debug("upstream_url_error", phase=prefix, reason=str(exc.reason))
         return RuntimeError(f"{prefix} request failed: {exc.reason}")
     if isinstance(exc, (TimeoutError, socket.timeout)):
+        _debug("upstream_timeout", phase=prefix)
         return RuntimeError(f"{prefix} request timed out")
+    _debug("upstream_error", phase=prefix, error=repr(exc))
     return RuntimeError(f"{prefix} request failed: {exc}")
 
 
 def _request_json(req: urllib.request.Request, timeout_seconds: int, prefix: str) -> tuple[dict[str, Any], Any]:
+    _debug("http_request", phase=prefix, method=req.get_method(), url=req.full_url, timeout_seconds=timeout_seconds)
     try:
         with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
             raw = response.read().decode("utf-8")
+            _debug("http_response", phase=prefix, status=getattr(response, "status", None), body=raw[:12000])
             payload = json.loads(raw) if raw.strip() else {}
             return payload, response.headers
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, socket.timeout) as exc:
@@ -130,9 +166,23 @@ def _upload_pdf_to_gemini(pdf_bytes: bytes, filename: str, api_key: str, timeout
         },
         method="POST",
     )
+    _debug(
+        "upload_init_request",
+        url=upload_base,
+        filename=safe_name,
+        pdf_size_bytes=len(pdf_bytes),
+        pdf_sha256_prefix=_pdf_fingerprint(pdf_bytes),
+        mime_type="application/pdf",
+        timeout_seconds=timeout_seconds,
+    )
     try:
         with urllib.request.urlopen(start_req, timeout=timeout_seconds) as response:
             upload_url = response.headers.get("X-Goog-Upload-URL") or response.headers.get("x-goog-upload-url")
+            _debug(
+                "upload_init_response",
+                status=getattr(response, "status", None),
+                upload_url_present=bool(upload_url),
+            )
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, socket.timeout) as exc:
         raise _upstream_error("Gemini file upload initialization", exc) from exc
     if not upload_url:
@@ -149,6 +199,12 @@ def _upload_pdf_to_gemini(pdf_bytes: bytes, filename: str, api_key: str, timeout
         },
         method="POST",
     )
+    _debug(
+        "upload_bytes_request",
+        pdf_size_bytes=len(pdf_bytes),
+        pdf_sha256_prefix=_pdf_fingerprint(pdf_bytes),
+        timeout_seconds=timeout_seconds,
+    )
     payload, _ = _request_json(upload_req, timeout_seconds, "Gemini file upload")
     file_info = payload.get("file") or payload
     if not isinstance(file_info, dict):
@@ -158,6 +214,7 @@ def _upload_pdf_to_gemini(pdf_bytes: bytes, filename: str, api_key: str, timeout
     mime_type = str(file_info.get("mimeType") or file_info.get("mime_type") or "application/pdf").strip()
     if not name or not uri:
         raise RuntimeError(f"Gemini file upload response missing name/uri: {str(payload)[:1000]}")
+    _debug("upload_complete", file_name=name, file_uri=uri, mime_type=mime_type, response=payload)
     return {"name": name, "uri": uri, "mime_type": mime_type}
 
 
@@ -181,6 +238,7 @@ def _wait_for_gemini_file(name: str, api_key: str, timeout_seconds: int) -> None
         )
         payload, _ = _request_json(req, min(30, timeout_seconds), "Gemini file status")
         state = _file_state_name(payload)
+        _debug("file_status", file_name=name, state=state or "UNKNOWN", response=payload)
         if state in ("", "ACTIVE"):
             return
         if state == "FAILED":
@@ -217,6 +275,14 @@ def classify_pdf_with_gemini(
     if not pdf_bytes.startswith(b"%PDF-"):
         raise ValueError("multimodal classifier requires a PDF")
 
+    _debug(
+        "classification_start",
+        filename=filename,
+        model=model,
+        pdf_size_bytes=len(pdf_bytes),
+        pdf_sha256_prefix=_pdf_fingerprint(pdf_bytes),
+        timeout_seconds=timeout_seconds,
+    )
     file_info = _upload_pdf_to_gemini(pdf_bytes, filename, api_key, min(timeout_seconds, 120))
     try:
         _wait_for_gemini_file(file_info["name"], api_key, min(timeout_seconds, 120))
@@ -239,6 +305,14 @@ def classify_pdf_with_gemini(
         }
         api_base = os.environ.get("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
         api_url = f"{api_base}/models/{model}:generateContent"
+        _debug(
+            "generate_content_request",
+            url=api_url,
+            model=model,
+            filename=filename,
+            payload=request_payload,
+            timeout_seconds=timeout_seconds,
+        )
         req = urllib.request.Request(
             api_url,
             data=json.dumps(request_payload).encode("utf-8"),
@@ -246,6 +320,7 @@ def classify_pdf_with_gemini(
             method="POST",
         )
         payload, _ = _request_json(req, timeout_seconds, "Gemini generateContent")
+        _debug("generate_content_parsed_response", filename=filename, model=model, response=payload)
     finally:
         _delete_gemini_file(file_info["name"], api_key)
 
@@ -260,6 +335,15 @@ def classify_pdf_with_gemini(
     confidence = max(0.0, min(1.0, confidence))
     reason = str(parsed.get("reason", "")).strip()
     usage = payload.get("usageMetadata") or payload.get("usage_metadata") or {}
+    _debug(
+        "classification_result",
+        filename=filename,
+        model=model,
+        document_type=label,
+        confidence=confidence,
+        reason=reason,
+        usage=usage,
+    )
     return {
         "document_type": label,
         "confidence": confidence,

@@ -165,3 +165,6 @@ After startup, use **EXP-003 multimodal preset** on the Research page, register 
 
 ## EXP-003 background execution
 Multimodal validation is asynchronous and persisted in MySQL. The Research UI shows per-experiment progress and supports retrying failed documents without resending completed predictions. See `docs/research/EXP_003_ASYNC_EXECUTION.md`.
+
+## Gemini debug logging
+To troubleshoot EXP-003 upstream failures, set `GEMINI_DEBUG_LOG=true` on the intelligence service. Debug logs include request phase, endpoint, model, filename, PDF byte count/SHA-256 prefix, Files API metadata, sanitized generateContent payload, HTTP status, and response/error body. The Gemini API key and raw PDF/base64 bytes are never logged. Disable after troubleshooting.
