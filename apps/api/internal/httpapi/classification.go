@@ -3,15 +3,15 @@ package httpapi
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 
+	"health-admin/apps/api/internal/intelligence"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"health-admin/apps/api/internal/intelligence"
 )
 
 type runTextBaselineInput struct {
