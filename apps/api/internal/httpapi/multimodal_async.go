@@ -187,7 +187,7 @@ func (s *Server) processMultimodalExperiment(ctx context.Context, experimentID s
 	}
 	cfg := map[string]any{}
 	_ = json.Unmarshal(cfgBytes, &cfg)
-	maxWorkers := 2
+	maxWorkers := 1
 	if v, ok := cfg["max_workers"].(float64); ok && int(v) > 0 && int(v) <= 4 {
 		maxWorkers = int(v)
 	}
@@ -246,7 +246,7 @@ func (s *Server) processOneMultimodalJob(ctx context.Context, experimentID strin
 		}
 		if err == nil {
 			req := intelligence.MultimodalClassificationRequest{Configuration: cfg, EvalSamples: []intelligence.MultimodalSample{{DocumentID: job.DocumentID, Filename: job.Filename, PDFBase64: base64.StdEncoding.EncodeToString(data), Label: job.ActualClass}}}
-			callCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
+			callCtx, cancel := context.WithTimeout(ctx, 360*time.Second)
 			result, callErr := s.intel.RunMultimodalZeroShot(callCtx, req)
 			cancel()
 			err = callErr

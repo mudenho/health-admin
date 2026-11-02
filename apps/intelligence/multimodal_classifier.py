@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import base64
 import json
 import os
 import re
+import socket
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -58,14 +59,12 @@ class MultimodalSample:
 
 
 def _extract_output_text(payload: dict[str, Any]) -> str:
-    # GenerateContent responses return text in candidates[].content.parts[].text.
     for candidate in payload.get("candidates") or []:
         content = candidate.get("content") or {}
         for part in content.get("parts") or []:
             text = part.get("text")
             if isinstance(text, str) and text.strip():
                 return text.strip()
-    # Keep a small compatibility fallback for any future response wrappers.
     for key in ("output_text", "text"):
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
@@ -89,47 +88,166 @@ def _parse_json_object(text: str) -> dict[str, Any]:
     return value
 
 
-def classify_pdf_with_gemini(pdf_bytes: bytes, model: str, api_key: str, timeout_seconds: int = 120) -> dict[str, Any]:
+def _upstream_error(prefix: str, exc: Exception) -> RuntimeError:
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:4000]
+        except Exception:
+            body = ""
+        return RuntimeError(f"{prefix} returned HTTP {exc.code}: {body or exc.reason}")
+    if isinstance(exc, urllib.error.URLError):
+        return RuntimeError(f"{prefix} request failed: {exc.reason}")
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return RuntimeError(f"{prefix} request timed out")
+    return RuntimeError(f"{prefix} request failed: {exc}")
+
+
+def _request_json(req: urllib.request.Request, timeout_seconds: int, prefix: str) -> tuple[dict[str, Any], Any]:
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
+            raw = response.read().decode("utf-8")
+            payload = json.loads(raw) if raw.strip() else {}
+            return payload, response.headers
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+        raise _upstream_error(prefix, exc) from exc
+
+
+def _upload_pdf_to_gemini(pdf_bytes: bytes, filename: str, api_key: str, timeout_seconds: int) -> dict[str, str]:
+    upload_base = os.environ.get(
+        "GEMINI_UPLOAD_URL", "https://generativelanguage.googleapis.com/upload/v1beta/files"
+    ).rstrip("/")
+    safe_name = (filename or "health-admin-document.pdf")[:200]
+    start_req = urllib.request.Request(
+        upload_base,
+        data=json.dumps({"file": {"display_name": safe_name}}).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": str(len(pdf_bytes)),
+            "X-Goog-Upload-Header-Content-Type": "application/pdf",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(start_req, timeout=timeout_seconds) as response:
+            upload_url = response.headers.get("X-Goog-Upload-URL") or response.headers.get("x-goog-upload-url")
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+        raise _upstream_error("Gemini file upload initialization", exc) from exc
+    if not upload_url:
+        raise RuntimeError("Gemini file upload initialization did not return X-Goog-Upload-URL")
+
+    upload_req = urllib.request.Request(
+        upload_url,
+        data=pdf_bytes,
+        headers={
+            "Content-Length": str(len(pdf_bytes)),
+            "Content-Type": "application/pdf",
+            "X-Goog-Upload-Offset": "0",
+            "X-Goog-Upload-Command": "upload, finalize",
+        },
+        method="POST",
+    )
+    payload, _ = _request_json(upload_req, timeout_seconds, "Gemini file upload")
+    file_info = payload.get("file") or payload
+    if not isinstance(file_info, dict):
+        raise RuntimeError("Gemini file upload returned invalid metadata")
+    name = str(file_info.get("name") or "").strip()
+    uri = str(file_info.get("uri") or "").strip()
+    mime_type = str(file_info.get("mimeType") or file_info.get("mime_type") or "application/pdf").strip()
+    if not name or not uri:
+        raise RuntimeError(f"Gemini file upload response missing name/uri: {str(payload)[:1000]}")
+    return {"name": name, "uri": uri, "mime_type": mime_type}
+
+
+def _file_state_name(payload: dict[str, Any]) -> str:
+    state = payload.get("state")
+    if isinstance(state, str):
+        return state.upper()
+    if isinstance(state, dict):
+        return str(state.get("name") or "").upper()
+    return ""
+
+
+def _wait_for_gemini_file(name: str, api_key: str, timeout_seconds: int) -> None:
+    api_base = os.environ.get("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+    deadline = time.monotonic() + max(10, timeout_seconds)
+    while True:
+        req = urllib.request.Request(
+            f"{api_base}/{name}",
+            headers={"x-goog-api-key": api_key},
+            method="GET",
+        )
+        payload, _ = _request_json(req, min(30, timeout_seconds), "Gemini file status")
+        state = _file_state_name(payload)
+        if state in ("", "ACTIVE"):
+            return
+        if state == "FAILED":
+            raise RuntimeError(f"Gemini file processing failed: {str(payload)[:2000]}")
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Gemini file processing timed out while state={state or 'UNKNOWN'}")
+        time.sleep(1.5)
+
+
+def _delete_gemini_file(name: str, api_key: str) -> None:
+    api_base = os.environ.get("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+    req = urllib.request.Request(
+        f"{api_base}/{name}",
+        headers={"x-goog-api-key": api_key},
+        method="DELETE",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20):
+            pass
+    except Exception:
+        # Files expire automatically; cleanup failure must not invalidate an experiment result.
+        pass
+
+
+def classify_pdf_with_gemini(
+    pdf_bytes: bytes,
+    filename: str,
+    model: str,
+    api_key: str,
+    timeout_seconds: int = 240,
+) -> dict[str, Any]:
     if not api_key:
         raise ValueError("GEMINI_API_KEY is not configured")
     if not pdf_bytes.startswith(b"%PDF-"):
         raise ValueError("multimodal classifier requires a PDF")
 
-    request_payload = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [
-                    {
-                        "inline_data": {
-                            "mime_type": "application/pdf",
-                            "data": base64.b64encode(pdf_bytes).decode("ascii"),
-                        }
-                    },
-                    {"text": CLASSIFICATION_PROMPT},
-                ],
-            }
-        ],
-        "generationConfig": {
-            "responseMimeType": "application/json"
-        },
-    }
-    api_base = os.environ.get("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
-    api_url = f"{api_base}/models/{model}:generateContent"
-    req = urllib.request.Request(
-        api_url,
-        data=json.dumps(request_payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-        method="POST",
-    )
+    file_info = _upload_pdf_to_gemini(pdf_bytes, filename, api_key, min(timeout_seconds, 120))
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")[:2000]
-        raise RuntimeError(f"Gemini returned HTTP {exc.code}: {body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Gemini request failed: {exc.reason}") from exc
+        _wait_for_gemini_file(file_info["name"], api_key, min(timeout_seconds, 120))
+        request_payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": CLASSIFICATION_PROMPT},
+                        {
+                            "file_data": {
+                                "mime_type": file_info["mime_type"],
+                                "file_uri": file_info["uri"],
+                            }
+                        },
+                    ],
+                }
+            ],
+            "generationConfig": {"responseMimeType": "application/json"},
+        }
+        api_base = os.environ.get("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+        api_url = f"{api_base}/models/{model}:generateContent"
+        req = urllib.request.Request(
+            api_url,
+            data=json.dumps(request_payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        payload, _ = _request_json(req, timeout_seconds, "Gemini generateContent")
+    finally:
+        _delete_gemini_file(file_info["name"], api_key)
 
     parsed = _parse_json_object(_extract_output_text(payload))
     label = str(parsed.get("document_type", "")).strip().upper()
@@ -160,7 +278,7 @@ def run_multimodal_zero_shot(
     cfg = dict(configuration or {})
     model = str(cfg.get("model") or os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash")
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    timeout_seconds = int(cfg.get("request_timeout_seconds", 120))
+    timeout_seconds = int(cfg.get("request_timeout_seconds", 240))
 
     predictions: list[dict[str, Any]] = []
     y_true: list[str] = []
@@ -168,7 +286,9 @@ def run_multimodal_zero_shot(
     total_usage: dict[str, float] = {}
 
     for sample in eval_samples:
-        result = classify_pdf_with_gemini(sample.pdf_bytes, model, api_key, timeout_seconds)
+        result = classify_pdf_with_gemini(
+            sample.pdf_bytes, sample.filename, model, api_key, timeout_seconds
+        )
         pred = result["document_type"]
         y_true.append(sample.label)
         y_pred.append(pred)
@@ -215,7 +335,7 @@ def run_multimodal_zero_shot(
         "model": {
             "name": model,
             "provider": "Google Gemini API",
-            "mode": "zero-shot multimodal PDF classification",
+            "mode": "zero-shot multimodal PDF classification via Gemini Files API",
             "prompt_version": PROMPT_VERSION,
             "training_documents_used": 0,
             "configuration": {k: v for k, v in cfg.items() if k != "api_key"},

@@ -9,3 +9,4 @@ bin/
 research/datasets/private/
 research/ground-truth/private/
 .idea
+logs.txt
