@@ -43,6 +43,7 @@ const (
 	pauseNone      multimodalPauseKind = ""
 	pauseQuota     multimodalPauseKind = "quota"
 	pauseTransient multimodalPauseKind = "transient"
+	pauseProvider  multimodalPauseKind = "provider"
 )
 
 func writeMultimodalQueueError(c *gin.Context, err error) {
@@ -69,7 +70,7 @@ func (s *Server) queueMultimodalExperiment(ctx context.Context, experimentID, sp
 	if pipeline != "multimodal_zero_shot" {
 		return nil, errWrongPipeline
 	}
-	if !retryOnly && (status == "QUEUED" || status == "RUNNING" || status == "WAITING_FOR_QUOTA" || status == "WAITING_FOR_RETRY") {
+	if !retryOnly && (status == "QUEUED" || status == "RUNNING" || status == "WAITING_FOR_QUOTA" || status == "WAITING_FOR_RETRY" || status == "WAITING_FOR_PROVIDER") {
 		return nil, errExperimentBusy
 	}
 
@@ -97,7 +98,7 @@ func (s *Server) queueMultimodalExperiment(ctx context.Context, experimentID, sp
 			}
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE experiments SET status='QUEUED',started_at=COALESCE(started_at,NOW(6)),completed_at=NULL WHERE id=?`, experimentID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE experiments SET status='QUEUED',started_at=COALESCE(started_at,NOW(6)),completed_at=NULL,provider_failure_streak=0,provider_pause_count=0,provider_next_retry_at=NULL WHERE id=?`, experimentID); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -141,7 +142,9 @@ func (s *Server) retryMultimodalFailures(c *gin.Context) {
 
 func (s *Server) multimodalProgress(ctx context.Context, experimentID string) (gin.H, error) {
 	var experimentStatus string
-	if err := s.db.QueryRowContext(ctx, `SELECT status FROM experiments WHERE id=?`, experimentID).Scan(&experimentStatus); err != nil {
+	var providerNextRetry sql.NullTime
+	var providerPauseCount int
+	if err := s.db.QueryRowContext(ctx, `SELECT status,provider_next_retry_at,provider_pause_count FROM experiments WHERE id=?`, experimentID).Scan(&experimentStatus, &providerNextRetry, &providerPauseCount); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, errExperimentNotFound
 		}
@@ -182,7 +185,11 @@ func (s *Server) multimodalProgress(ctx context.Context, experimentID string) (g
 	for _, n := range counts {
 		total += n
 	}
-	return gin.H{"experiment_id": experimentID, "status": experimentStatus, "total": total, "pending": counts["PENDING"], "processing": counts["PROCESSING"], "rate_limited": counts["RATE_LIMITED"], "retry_scheduled": counts["RETRY_SCHEDULED"], "completed": counts["COMPLETED"], "failed": counts["FAILED"], "jobs": jobs}, rows.Err()
+	out := gin.H{"experiment_id": experimentID, "status": experimentStatus, "total": total, "pending": counts["PENDING"], "processing": counts["PROCESSING"], "rate_limited": counts["RATE_LIMITED"], "retry_scheduled": counts["RETRY_SCHEDULED"], "completed": counts["COMPLETED"], "failed": counts["FAILED"], "provider_pause_count": providerPauseCount, "jobs": jobs}
+	if providerNextRetry.Valid {
+		out["provider_next_retry_at"] = providerNextRetry.Time.UTC().Format(time.RFC3339)
+	}
+	return out, rows.Err()
 }
 
 func (s *Server) processMultimodalExperiment(ctx context.Context, experimentID string) {
@@ -229,6 +236,10 @@ func (s *Server) processMultimodalExperiment(ctx context.Context, experimentID s
 		case pauseTransient:
 			_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='WAITING_FOR_RETRY',completed_at=NULL WHERE id=?`, experimentID)
 			s.scheduleMultimodalResume(experimentID, retryAt, "RETRY_SCHEDULED", "WAITING_FOR_RETRY")
+			return
+		case pauseProvider:
+			_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='WAITING_FOR_PROVIDER',completed_at=NULL WHERE id=?`, experimentID)
+			s.scheduleProviderResume(experimentID, retryAt)
 			return
 		}
 	}
@@ -285,14 +296,23 @@ func (s *Server) processOneMultimodalJob(ctx context.Context, experimentID strin
 		return pauseQuota, retryAt
 	}
 	if retryAfter, message, fileMeta, ok := multimodalTransientRetry(err, attempt); ok {
+		message = truncateMultimodalError(message)
+		providerPause, providerRetryAt := s.recordProviderTransientFailure(ctx, experimentID)
+		if providerPause {
+			// Provider-wide capacity incidents should not exhaust a single document's
+			// retry budget. Preserve the uploaded file and park the whole experiment.
+			_, _ = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='RETRY_SCHEDULED',attempt_count=IF(attempt_count>0,attempt_count-1,0),last_error=?,next_retry_at=?,gemini_file_name=?,gemini_file_uri=?,gemini_file_expires_at=?,completed_at=NULL WHERE id=?`, message, providerRetryAt, fileMeta.Name, fileMeta.URI, fileMeta.ExpiresAt, job.ID)
+			return pauseProvider, providerRetryAt
+		}
 		if attempt >= maxAttempts {
 			s.recordMultimodalJobError(ctx, job.ID, fmt.Errorf("%s", message), true)
 			return pauseNone, time.Time{}
 		}
 		retryAt := time.Now().UTC().Add(retryAfter)
-		message = truncateMultimodalError(message)
 		_, _ = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='RETRY_SCHEDULED',last_error=?,next_retry_at=?,gemini_file_name=?,gemini_file_uri=?,gemini_file_expires_at=?,completed_at=NULL WHERE id=?`, message, retryAt, fileMeta.Name, fileMeta.URI, fileMeta.ExpiresAt, job.ID)
-		return pauseTransient, retryAt
+		// Keep moving through pending documents after a single transient failure.
+		// A second consecutive provider failure opens the global circuit above.
+		return pauseNone, retryAt
 	}
 
 	if err == nil && len(result.Predictions) > 0 {
@@ -302,6 +322,7 @@ func (s *Server) processOneMultimodalJob(ctx context.Context, experimentID strin
 			_, err = s.db.ExecContext(ctx, `INSERT INTO classification_results (id,experiment_id,document_id,split,actual_class,predicted_class,confidence,correct) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE split=VALUES(split),actual_class=VALUES(actual_class),predicted_class=VALUES(predicted_class),confidence=VALUES(confidence),correct=VALUES(correct),created_at=CURRENT_TIMESTAMP(6)`, uuid.NewString(), experimentID, job.DocumentID, job.Split, p.ActualClass, p.PredictedClass, p.Confidence, p.Correct)
 		}
 		if err == nil {
+			_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET provider_failure_streak=0,provider_pause_count=0,provider_next_retry_at=NULL WHERE id=?`, experimentID)
 			return pauseNone, time.Time{}
 		}
 	}
@@ -423,6 +444,28 @@ func multimodalTransientRetry(err error, attempt int) (time.Duration, string, ge
 	return time.Duration(seconds) * time.Second, message, parseGeminiFileMeta(payload), true
 }
 
+func (s *Server) recordProviderTransientFailure(ctx context.Context, experimentID string) (bool, time.Time) {
+	// Two consecutive transient provider failures open a circuit for the entire
+	// experiment. Cooldowns grow 5m -> 10m -> 20m and cap at 20m.
+	var streak, pauseCount int
+	if err := s.db.QueryRowContext(ctx, `SELECT provider_failure_streak,provider_pause_count FROM experiments WHERE id=? FOR UPDATE`, experimentID).Scan(&streak, &pauseCount); err != nil {
+		return false, time.Time{}
+	}
+	streak++
+	if streak < 2 {
+		_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET provider_failure_streak=? WHERE id=?`, streak, experimentID)
+		return false, time.Time{}
+	}
+	pauseCount++
+	minutes := 5 * (1 << max(0, pauseCount-1))
+	if minutes > 20 {
+		minutes = 20
+	}
+	retryAt := time.Now().UTC().Add(time.Duration(minutes) * time.Minute)
+	_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET provider_failure_streak=?,provider_pause_count=?,provider_next_retry_at=?,status='WAITING_FOR_PROVIDER',completed_at=NULL WHERE id=?`, streak, pauseCount, retryAt, experimentID)
+	return true, retryAt
+}
+
 func (s *Server) recordMultimodalJobError(ctx context.Context, jobID string, cause error, terminal bool) {
 	status := "PENDING"
 	if terminal {
@@ -452,7 +495,7 @@ func (s *Server) finalizeMultimodalExperiment(ctx context.Context, experimentID 
 		return
 	}
 	if failed > 0 {
-		_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='PARTIAL_FAILURE',completed_at=NOW(6) WHERE id=?`, experimentID)
+		_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='PARTIAL_FAILURE',completed_at=NOW(6),provider_failure_streak=0,provider_next_retry_at=NULL WHERE id=?`, experimentID)
 		return
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT document_id,actual_class,predicted_class,COALESCE(confidence,0) FROM multimodal_experiment_jobs WHERE experiment_id=? AND status='COMPLETED' ORDER BY document_id`, experimentID)
@@ -589,10 +632,51 @@ func (s *Server) resumeScheduledMultimodalExperiment(experimentID, jobStatus, ex
 	go s.processMultimodalExperiment(context.Background(), experimentID)
 }
 
+func (s *Server) scheduleProviderResume(experimentID string, knownRetryAt time.Time) {
+	if knownRetryAt.IsZero() {
+		var retry sql.NullTime
+		if err := s.db.QueryRow(`SELECT provider_next_retry_at FROM experiments WHERE id=? AND status='WAITING_FOR_PROVIDER'`, experimentID).Scan(&retry); err != nil || !retry.Valid {
+			return
+		}
+		knownRetryAt = retry.Time
+	}
+	go func(retryAt time.Time) {
+		delay := time.Until(retryAt)
+		if delay > 0 {
+			time.Sleep(delay + 500*time.Millisecond)
+		}
+		s.resumeProviderExperiment(experimentID)
+	}(knownRetryAt)
+}
+
+func (s *Server) resumeProviderExperiment(experimentID string) {
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE experiments SET status='QUEUED',provider_next_retry_at=NULL WHERE id=? AND status='WAITING_FOR_PROVIDER' AND provider_next_retry_at IS NOT NULL AND provider_next_retry_at<=UTC_TIMESTAMP(6)`, experimentID)
+	if err != nil {
+		return
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PENDING',next_retry_at=NULL WHERE experiment_id=? AND status='RETRY_SCHEDULED'`, experimentID); err != nil {
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		return
+	}
+	go s.processMultimodalExperiment(context.Background(), experimentID)
+}
+
 func (s *Server) resumeMultimodalExperiments() {
 	time.Sleep(750 * time.Millisecond)
 	ctx := context.Background()
-	rows, err := s.db.QueryContext(ctx, `SELECT id,status FROM experiments WHERE pipeline_name='multimodal_zero_shot' AND status IN ('QUEUED','RUNNING','WAITING_FOR_QUOTA','WAITING_FOR_RETRY')`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,status FROM experiments WHERE pipeline_name='multimodal_zero_shot' AND status IN ('QUEUED','RUNNING','WAITING_FOR_QUOTA','WAITING_FOR_RETRY','WAITING_FOR_PROVIDER')`)
 	if err != nil {
 		return
 	}
@@ -606,6 +690,16 @@ func (s *Server) resumeMultimodalExperiments() {
 	}
 	rows.Close()
 	for _, item := range items {
+		if item.status == "WAITING_FOR_PROVIDER" {
+			var due int
+			_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM experiments WHERE id=? AND provider_next_retry_at IS NOT NULL AND provider_next_retry_at<=UTC_TIMESTAMP(6)`, item.id).Scan(&due)
+			if due > 0 {
+				s.resumeProviderExperiment(item.id)
+			} else {
+				s.scheduleProviderResume(item.id, time.Time{})
+			}
+			continue
+		}
 		if item.status == "WAITING_FOR_QUOTA" || item.status == "WAITING_FOR_RETRY" {
 			jobStatus, expStatus := "RATE_LIMITED", "WAITING_FOR_QUOTA"
 			if item.status == "WAITING_FOR_RETRY" {
@@ -667,6 +761,22 @@ WHERE e.pipeline_name='multimodal_zero_shot'
 		} else if item.status == "WAITING_FOR_QUOTA" {
 			s.resumeScheduledMultimodalExperiment(item.id, "RATE_LIMITED", "WAITING_FOR_QUOTA")
 		}
+	}
+
+	providerRows, err := s.db.QueryContext(ctx, `SELECT id FROM experiments WHERE pipeline_name='multimodal_zero_shot' AND status='WAITING_FOR_PROVIDER' AND provider_next_retry_at IS NOT NULL AND provider_next_retry_at<=UTC_TIMESTAMP(6)`)
+	if err != nil {
+		return
+	}
+	var providerIDs []string
+	for providerRows.Next() {
+		var id string
+		if providerRows.Scan(&id) == nil {
+			providerIDs = append(providerIDs, id)
+		}
+	}
+	providerRows.Close()
+	for _, id := range providerIDs {
+		s.resumeProviderExperiment(id)
 	}
 }
 

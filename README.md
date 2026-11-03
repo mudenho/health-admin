@@ -188,3 +188,6 @@ EXP-003 now uses two resume mechanisms for `WAITING_FOR_RETRY` and `WAITING_FOR_
 2. a durable 15-second database sweeper that resumes any overdue job whose `next_retry_at` has passed.
 
 All due-time SQL comparisons use `UTC_TIMESTAMP(6)` to avoid MySQL session timezone ambiguity. This prevents a persisted `RETRY_SCHEDULED` or `RATE_LIMITED` job from remaining stuck indefinitely if an in-memory timer is lost or an API restart occurs.
+
+### EXP-003 provider circuit breaker
+Repeated Gemini 503/temporary-unavailability responses now open a model-wide circuit breaker. EXP-003 pauses as `WAITING_FOR_PROVIDER`, resumes automatically after a 5/10/20-minute cooldown, reuses active Gemini Files API uploads, and preserves the fixed model for research validity. See `docs/research/EXP_003_PROVIDER_CIRCUIT_BREAKER.md`.
