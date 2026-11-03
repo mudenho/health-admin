@@ -572,7 +572,7 @@ func (s *Server) resumeScheduledMultimodalExperiment(experimentID, jobStatus, ex
 		return
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE experiments SET status='QUEUED' WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM multimodal_experiment_jobs WHERE experiment_id=? AND status=? AND next_retry_at<=NOW(6))`, experimentID, experimentStatus, experimentID, jobStatus)
+	res, err := tx.ExecContext(ctx, `UPDATE experiments SET status='QUEUED' WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM multimodal_experiment_jobs WHERE experiment_id=? AND status=? AND next_retry_at<=UTC_TIMESTAMP(6))`, experimentID, experimentStatus, experimentID, jobStatus)
 	if err != nil {
 		return
 	}
@@ -580,7 +580,7 @@ func (s *Server) resumeScheduledMultimodalExperiment(experimentID, jobStatus, ex
 	if n == 0 {
 		return
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PENDING',next_retry_at=NULL,last_error=NULL WHERE experiment_id=? AND status=? AND next_retry_at<=NOW(6)`, experimentID, jobStatus); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PENDING',next_retry_at=NULL,last_error=NULL WHERE experiment_id=? AND status=? AND next_retry_at<=UTC_TIMESTAMP(6)`, experimentID, jobStatus); err != nil {
 		return
 	}
 	if err = tx.Commit(); err != nil {
@@ -612,7 +612,7 @@ func (s *Server) resumeMultimodalExperiments() {
 				jobStatus, expStatus = "RETRY_SCHEDULED", "WAITING_FOR_RETRY"
 			}
 			var due int
-			_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM multimodal_experiment_jobs WHERE experiment_id=? AND status=? AND next_retry_at<=NOW(6)`, item.id, jobStatus).Scan(&due)
+			_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM multimodal_experiment_jobs WHERE experiment_id=? AND status=? AND next_retry_at<=UTC_TIMESTAMP(6)`, item.id, jobStatus).Scan(&due)
 			if due > 0 {
 				s.resumeScheduledMultimodalExperiment(item.id, jobStatus, expStatus)
 			} else {
@@ -623,6 +623,50 @@ func (s *Server) resumeMultimodalExperiments() {
 		_, _ = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PENDING',last_error=CONCAT(COALESCE(last_error,''),' Resumed after API restart.') WHERE experiment_id=? AND status='PROCESSING'`, item.id)
 		_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='QUEUED' WHERE id=?`, item.id)
 		go s.processMultimodalExperiment(context.Background(), item.id)
+	}
+}
+
+func (s *Server) runMultimodalScheduler() {
+	// Durable safety net for retry/quota jobs. Per-job timers are still used for
+	// prompt wake-ups, but this sweep guarantees overdue jobs cannot remain stuck
+	// indefinitely if a timer is lost or the API restarts.
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		s.sweepDueMultimodalJobs()
+		<-ticker.C
+	}
+}
+
+func (s *Server) sweepDueMultimodalJobs() {
+	ctx := context.Background()
+	rows, err := s.db.QueryContext(ctx, `
+SELECT DISTINCT e.id,e.status
+FROM experiments e
+JOIN multimodal_experiment_jobs j ON j.experiment_id=e.id
+WHERE e.pipeline_name='multimodal_zero_shot'
+  AND ((e.status='WAITING_FOR_RETRY' AND j.status='RETRY_SCHEDULED')
+    OR (e.status='WAITING_FOR_QUOTA' AND j.status='RATE_LIMITED'))
+  AND j.next_retry_at IS NOT NULL
+  AND j.next_retry_at<=UTC_TIMESTAMP(6)`)
+	if err != nil {
+		return
+	}
+	type dueItem struct{ id, status string }
+	var items []dueItem
+	for rows.Next() {
+		var item dueItem
+		if rows.Scan(&item.id, &item.status) == nil {
+			items = append(items, item)
+		}
+	}
+	rows.Close()
+	for _, item := range items {
+		if item.status == "WAITING_FOR_RETRY" {
+			s.resumeScheduledMultimodalExperiment(item.id, "RETRY_SCHEDULED", "WAITING_FOR_RETRY")
+		} else if item.status == "WAITING_FOR_QUOTA" {
+			s.resumeScheduledMultimodalExperiment(item.id, "RATE_LIMITED", "WAITING_FOR_QUOTA")
+		}
 	}
 }
 

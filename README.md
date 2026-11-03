@@ -179,3 +179,12 @@ Multimodal validation now distinguishes provider quota exhaustion from temporary
 ## Migration runner fix
 
 The API now records applied migrations in `schema_migrations`. Existing databases created before migration tracking are bootstrapped by inspecting the current schema, preventing migrations 008/009 from re-adding existing columns on every restart.
+
+## EXP-003 retry scheduler recovery fix
+
+EXP-003 now uses two resume mechanisms for `WAITING_FOR_RETRY` and `WAITING_FOR_QUOTA`:
+
+1. the existing per-job in-memory timer for prompt wake-up; and
+2. a durable 15-second database sweeper that resumes any overdue job whose `next_retry_at` has passed.
+
+All due-time SQL comparisons use `UTC_TIMESTAMP(6)` to avoid MySQL session timezone ambiguity. This prevents a persisted `RETRY_SCHEDULED` or `RATE_LIMITED` job from remaining stuck indefinitely if an in-memory timer is lost or an API restart occurs.

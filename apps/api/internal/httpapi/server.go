@@ -30,6 +30,7 @@ type Server struct {
 func New(db *sql.DB, store *storage.Store, intel *intelligence.Client, cfg config.Config) *Server {
 	s := &Server{db: db, store: store, intel: intel, cfg: cfg}
 	go s.resumeMultimodalExperiments()
+	go s.runMultimodalScheduler()
 	return s
 }
 
