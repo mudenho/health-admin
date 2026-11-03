@@ -22,10 +22,19 @@ logger = logging.getLogger("health_admin.gemini")
 
 
 class GeminiQuotaError(RuntimeError):
-    def __init__(self, message: str, retry_after_seconds: int | None = None, status_code: int = 429):
+    def __init__(self, message: str, retry_after_seconds: int | None = None, status_code: int = 429, file_info: dict[str, str] | None = None):
         super().__init__(message)
         self.retry_after_seconds = retry_after_seconds
         self.status_code = status_code
+        self.file_info = file_info or {}
+
+
+class GeminiTransientError(RuntimeError):
+    def __init__(self, message: str, retry_after_seconds: int | None = None, status_code: int = 503, file_info: dict[str, str] | None = None):
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+        self.status_code = status_code
+        self.file_info = file_info or {}
 
 
 def _quota_retry_seconds(body: str) -> int | None:
@@ -111,6 +120,9 @@ class MultimodalSample:
     filename: str
     pdf_bytes: bytes
     label: str
+    gemini_file_name: str = ""
+    gemini_file_uri: str = ""
+    gemini_file_expires_at: str = ""
 
 
 def _extract_output_text(payload: dict[str, Any]) -> str:
@@ -161,13 +173,30 @@ def _upstream_error(prefix: str, exc: Exception) -> RuntimeError:
             except Exception:
                 pass
             return GeminiQuotaError(message, retry_after_seconds=retry_after, status_code=429)
+        if exc.code == 503:
+            retry_after = None
+            try:
+                raw_retry = exc.headers.get("Retry-After") if exc.headers else None
+                if raw_retry:
+                    retry_after = max(1, int(float(raw_retry)))
+            except Exception:
+                retry_after = None
+            message = f"{prefix} temporarily unavailable"
+            try:
+                parsed = json.loads(body)
+                upstream_message = ((parsed.get("error") or {}).get("message") or "").strip()
+                if upstream_message:
+                    message = upstream_message
+            except Exception:
+                pass
+            return GeminiTransientError(message, retry_after_seconds=retry_after, status_code=503)
         return RuntimeError(f"{prefix} returned HTTP {exc.code}: {body or exc.reason}")
     if isinstance(exc, urllib.error.URLError):
         _debug("upstream_url_error", phase=prefix, reason=str(exc.reason))
-        return RuntimeError(f"{prefix} request failed: {exc.reason}")
+        return GeminiTransientError(f"{prefix} request failed: {exc.reason}", retry_after_seconds=30, status_code=503)
     if isinstance(exc, (TimeoutError, socket.timeout)):
         _debug("upstream_timeout", phase=prefix)
-        return RuntimeError(f"{prefix} request timed out")
+        return GeminiTransientError(f"{prefix} request timed out", retry_after_seconds=30, status_code=503)
     _debug("upstream_error", phase=prefix, error=repr(exc))
     return RuntimeError(f"{prefix} request failed: {exc}")
 
@@ -250,8 +279,9 @@ def _upload_pdf_to_gemini(pdf_bytes: bytes, filename: str, api_key: str, timeout
     mime_type = str(file_info.get("mimeType") or file_info.get("mime_type") or "application/pdf").strip()
     if not name or not uri:
         raise RuntimeError(f"Gemini file upload response missing name/uri: {str(payload)[:1000]}")
-    _debug("upload_complete", file_name=name, file_uri=uri, mime_type=mime_type, response=payload)
-    return {"name": name, "uri": uri, "mime_type": mime_type}
+    expires_at = str(file_info.get("expirationTime") or file_info.get("expiration_time") or "").strip()
+    _debug("upload_complete", file_name=name, file_uri=uri, mime_type=mime_type, expires_at=expires_at, response=payload)
+    return {"name": name, "uri": uri, "mime_type": mime_type, "expires_at": expires_at}
 
 
 def _file_state_name(payload: dict[str, Any]) -> str:
@@ -305,6 +335,7 @@ def classify_pdf_with_gemini(
     model: str,
     api_key: str,
     timeout_seconds: int = 240,
+    existing_file: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     if not api_key:
         raise ValueError("GEMINI_API_KEY is not configured")
@@ -318,8 +349,15 @@ def classify_pdf_with_gemini(
         pdf_size_bytes=len(pdf_bytes),
         pdf_sha256_prefix=_pdf_fingerprint(pdf_bytes),
         timeout_seconds=timeout_seconds,
+        existing_file_present=bool(existing_file and existing_file.get("name") and existing_file.get("uri")),
     )
-    file_info = _upload_pdf_to_gemini(pdf_bytes, filename, api_key, min(timeout_seconds, 120))
+
+    file_info = dict(existing_file or {})
+    if file_info.get("name") and file_info.get("uri"):
+        _debug("reuse_file", file_name=file_info.get("name"), file_uri=file_info.get("uri"), expires_at=file_info.get("expires_at"))
+    else:
+        file_info = _upload_pdf_to_gemini(pdf_bytes, filename, api_key, min(timeout_seconds, 120))
+
     try:
         _wait_for_gemini_file(file_info["name"], api_key, min(timeout_seconds, 120))
         request_payload = {
@@ -330,7 +368,7 @@ def classify_pdf_with_gemini(
                         {"text": CLASSIFICATION_PROMPT},
                         {
                             "file_data": {
-                                "mime_type": file_info["mime_type"],
+                                "mime_type": file_info.get("mime_type") or "application/pdf",
                                 "file_uri": file_info["uri"],
                             }
                         },
@@ -357,8 +395,9 @@ def classify_pdf_with_gemini(
         )
         payload, _ = _request_json(req, timeout_seconds, "Gemini generateContent")
         _debug("generate_content_parsed_response", filename=filename, model=model, response=payload)
-    finally:
-        _delete_gemini_file(file_info["name"], api_key)
+    except (GeminiQuotaError, GeminiTransientError) as exc:
+        exc.file_info = dict(file_info)
+        raise
 
     parsed = _parse_json_object(_extract_output_text(payload))
     label = str(parsed.get("document_type", "")).strip().upper()
@@ -380,6 +419,8 @@ def classify_pdf_with_gemini(
         reason=reason,
         usage=usage,
     )
+    # Successful classifications no longer need the temporary Gemini file.
+    _delete_gemini_file(file_info["name"], api_key)
     return {
         "document_type": label,
         "confidence": confidence,
@@ -406,8 +447,16 @@ def run_multimodal_zero_shot(
     total_usage: dict[str, float] = {}
 
     for sample in eval_samples:
+        existing_file = None
+        if sample.gemini_file_name and sample.gemini_file_uri:
+            existing_file = {
+                "name": sample.gemini_file_name,
+                "uri": sample.gemini_file_uri,
+                "mime_type": "application/pdf",
+                "expires_at": sample.gemini_file_expires_at,
+            }
         result = classify_pdf_with_gemini(
-            sample.pdf_bytes, sample.filename, model, api_key, timeout_seconds
+            sample.pdf_bytes, sample.filename, model, api_key, timeout_seconds, existing_file=existing_file
         )
         pred = result["document_type"]
         y_true.append(sample.label)

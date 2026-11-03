@@ -171,3 +171,11 @@ To troubleshoot EXP-003 upstream failures, set `GEMINI_DEBUG_LOG=true` on the in
 
 ### EXP-003 quota-aware execution
 Multimodal experiments persist Gemini quota exhaustion as `WAITING_FOR_QUOTA` / `RATE_LIMITED` and automatically resume at the upstream `RetryInfo.retryDelay` time. Migration 008 adds the required states and `next_retry_at` field.
+
+## EXP-003 transient backoff update
+
+Multimodal validation now distinguishes provider quota exhaustion from temporary provider overload. Gemini 429 responses enter a quota wait without consuming the transient retry budget. Gemini 503/network timeout responses enter persisted exponential backoff (30s, 60s, 120s) and automatically resume. Gemini Files API metadata is stored per job and reused across retries until expiration, avoiding repeated PDF uploads.
+
+## Migration runner fix
+
+The API now records applied migrations in `schema_migrations`. Existing databases created before migration tracking are bootstrapped by inspecting the current schema, preventing migrations 008/009 from re-adding existing columns on every restart.

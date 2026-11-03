@@ -10,7 +10,7 @@ import re
 
 from baseline import TextSample, run_text_baseline
 from layout_baseline import LayoutElement, LayoutSample, run_layout_baseline
-from multimodal_classifier import GeminiQuotaError, MultimodalSample, run_multimodal_zero_shot
+from multimodal_classifier import GeminiQuotaError, GeminiTransientError, MultimodalSample, run_multimodal_zero_shot
 
 app = FastAPI(title="Health Admin Document Intelligence", version="0.4.0")
 
@@ -375,6 +375,9 @@ class MultimodalSampleInput(BaseModel):
     filename: str
     pdf_base64: str
     label: str
+    gemini_file_name: str = ""
+    gemini_file_uri: str = ""
+    gemini_file_expires_at: str = ""
 
 
 class MultimodalClassificationRequest(BaseModel):
@@ -392,6 +395,9 @@ def classify_multimodal_zero_shot(request: MultimodalClassificationRequest):
                 filename=s.filename,
                 pdf_bytes=base64.b64decode(s.pdf_base64, validate=True),
                 label=s.label,
+                gemini_file_name=s.gemini_file_name,
+                gemini_file_uri=s.gemini_file_uri,
+                gemini_file_expires_at=s.gemini_file_expires_at,
             )
             for s in request.eval_samples
         ]
@@ -405,6 +411,17 @@ def classify_multimodal_zero_shot(request: MultimodalClassificationRequest):
                 "code": "GEMINI_QUOTA_EXHAUSTED",
                 "message": str(exc),
                 "retry_after_seconds": exc.retry_after_seconds,
+                "gemini_file": exc.file_info,
+            },
+        ) from exc
+    except GeminiTransientError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "GEMINI_TEMPORARILY_UNAVAILABLE",
+                "message": str(exc),
+                "retry_after_seconds": exc.retry_after_seconds,
+                "gemini_file": exc.file_info,
             },
         ) from exc
     except RuntimeError as exc:

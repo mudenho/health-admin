@@ -25,13 +25,25 @@ var (
 )
 
 type multimodalJobRow struct {
-	ID          string
-	DocumentID  string
-	Filename    string
-	StorageKey  string
-	ActualClass string
-	Split       string
+	ID                  string
+	DocumentID          string
+	Filename            string
+	StorageKey          string
+	ActualClass         string
+	Split               string
+	AttemptCount        int
+	GeminiFileName      string
+	GeminiFileURI       string
+	GeminiFileExpiresAt sql.NullTime
 }
+
+type multimodalPauseKind string
+
+const (
+	pauseNone      multimodalPauseKind = ""
+	pauseQuota     multimodalPauseKind = "quota"
+	pauseTransient multimodalPauseKind = "transient"
+)
 
 func writeMultimodalQueueError(c *gin.Context, err error) {
 	switch {
@@ -57,7 +69,7 @@ func (s *Server) queueMultimodalExperiment(ctx context.Context, experimentID, sp
 	if pipeline != "multimodal_zero_shot" {
 		return nil, errWrongPipeline
 	}
-	if !retryOnly && (status == "QUEUED" || status == "RUNNING" || status == "WAITING_FOR_QUOTA") {
+	if !retryOnly && (status == "QUEUED" || status == "RUNNING" || status == "WAITING_FOR_QUOTA" || status == "WAITING_FOR_RETRY") {
 		return nil, errExperimentBusy
 	}
 
@@ -75,12 +87,12 @@ func (s *Server) queueMultimodalExperiment(ctx context.Context, experimentID, sp
 	}
 	defer tx.Rollback()
 	if retryOnly {
-		if _, err = tx.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PENDING',last_error=NULL,next_retry_at=NULL,started_at=NULL,completed_at=NULL WHERE experiment_id=? AND status IN ('FAILED','PROCESSING')`, experimentID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PENDING',attempt_count=0,last_error=NULL,next_retry_at=NULL,started_at=NULL,completed_at=NULL WHERE experiment_id=? AND status IN ('FAILED','PROCESSING','RETRY_SCHEDULED')`, experimentID); err != nil {
 			return nil, err
 		}
 	} else {
 		for _, sample := range samples {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO multimodal_experiment_jobs (id,experiment_id,document_id,split,actual_class,status) VALUES (?,?,?,?,?,'PENDING') ON DUPLICATE KEY UPDATE split=VALUES(split),actual_class=VALUES(actual_class),status=CASE WHEN status='COMPLETED' THEN 'COMPLETED' WHEN status='RATE_LIMITED' THEN 'RATE_LIMITED' ELSE 'PENDING' END,last_error=CASE WHEN status IN ('COMPLETED','RATE_LIMITED') THEN last_error ELSE NULL END,next_retry_at=IF(status='RATE_LIMITED',next_retry_at,NULL),started_at=IF(status='COMPLETED',started_at,NULL),completed_at=IF(status='COMPLETED',completed_at,NULL)`, uuid.NewString(), experimentID, sample.DocumentID, split, sample.Label); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO multimodal_experiment_jobs (id,experiment_id,document_id,split,actual_class,status) VALUES (?,?,?,?,?,'PENDING') ON DUPLICATE KEY UPDATE split=VALUES(split),actual_class=VALUES(actual_class),status=CASE WHEN status='COMPLETED' THEN 'COMPLETED' WHEN status='RATE_LIMITED' THEN 'RATE_LIMITED' WHEN status='RETRY_SCHEDULED' THEN 'RETRY_SCHEDULED' ELSE 'PENDING' END,last_error=CASE WHEN status IN ('COMPLETED','RATE_LIMITED','RETRY_SCHEDULED') THEN last_error ELSE NULL END,next_retry_at=IF(status IN ('RATE_LIMITED','RETRY_SCHEDULED'),next_retry_at,NULL),attempt_count=CASE WHEN status IN ('COMPLETED','RATE_LIMITED','RETRY_SCHEDULED') THEN attempt_count ELSE 0 END,started_at=IF(status='COMPLETED',started_at,NULL),completed_at=IF(status='COMPLETED',completed_at,NULL)`, uuid.NewString(), experimentID, sample.DocumentID, split, sample.Label); err != nil {
 				return nil, err
 			}
 		}
@@ -140,7 +152,7 @@ func (s *Server) multimodalProgress(ctx context.Context, experimentID string) (g
 		return nil, err
 	}
 	defer rows.Close()
-	counts := map[string]int{"PENDING": 0, "PROCESSING": 0, "RATE_LIMITED": 0, "COMPLETED": 0, "FAILED": 0}
+	counts := map[string]int{"PENDING": 0, "PROCESSING": 0, "RATE_LIMITED": 0, "RETRY_SCHEDULED": 0, "COMPLETED": 0, "FAILED": 0}
 	jobs := []gin.H{}
 	for rows.Next() {
 		var docID, filename, status, pred, errorMsg string
@@ -170,7 +182,7 @@ func (s *Server) multimodalProgress(ctx context.Context, experimentID string) (g
 	for _, n := range counts {
 		total += n
 	}
-	return gin.H{"experiment_id": experimentID, "status": experimentStatus, "total": total, "pending": counts["PENDING"], "processing": counts["PROCESSING"], "rate_limited": counts["RATE_LIMITED"], "completed": counts["COMPLETED"], "failed": counts["FAILED"], "jobs": jobs}, rows.Err()
+	return gin.H{"experiment_id": experimentID, "status": experimentStatus, "total": total, "pending": counts["PENDING"], "processing": counts["PROCESSING"], "rate_limited": counts["RATE_LIMITED"], "retry_scheduled": counts["RETRY_SCHEDULED"], "completed": counts["COMPLETED"], "failed": counts["FAILED"], "jobs": jobs}, rows.Err()
 }
 
 func (s *Server) processMultimodalExperiment(ctx context.Context, experimentID string) {
@@ -193,7 +205,7 @@ func (s *Server) processMultimodalExperiment(ctx context.Context, experimentID s
 	cfg := map[string]any{}
 	_ = json.Unmarshal(cfgBytes, &cfg)
 
-	rows, err := s.db.QueryContext(ctx, `SELECT j.id,j.document_id,d.original_filename,d.storage_key,j.actual_class,j.split FROM multimodal_experiment_jobs j JOIN documents d ON d.id=j.document_id WHERE j.experiment_id=? AND j.status='PENDING' ORDER BY d.original_filename`, experimentID)
+	rows, err := s.db.QueryContext(ctx, `SELECT j.id,j.document_id,d.original_filename,d.storage_key,j.actual_class,j.split,j.attempt_count,COALESCE(j.gemini_file_name,''),COALESCE(j.gemini_file_uri,''),j.gemini_file_expires_at FROM multimodal_experiment_jobs j JOIN documents d ON d.id=j.document_id WHERE j.experiment_id=? AND j.status='PENDING' ORDER BY d.original_filename`, experimentID)
 	if err != nil {
 		s.markMultimodalExperimentFailed(ctx, experimentID, err)
 		return
@@ -201,100 +213,184 @@ func (s *Server) processMultimodalExperiment(ctx context.Context, experimentID s
 	var jobs []multimodalJobRow
 	for rows.Next() {
 		var j multimodalJobRow
-		if err := rows.Scan(&j.ID, &j.DocumentID, &j.Filename, &j.StorageKey, &j.ActualClass, &j.Split); err == nil {
+		if err := rows.Scan(&j.ID, &j.DocumentID, &j.Filename, &j.StorageKey, &j.ActualClass, &j.Split, &j.AttemptCount, &j.GeminiFileName, &j.GeminiFileURI, &j.GeminiFileExpiresAt); err == nil {
 			jobs = append(jobs, j)
 		}
 	}
 	rows.Close()
 
 	for _, job := range jobs {
-		quotaPause, retryAt := s.processOneMultimodalJob(ctx, experimentID, job, cfg)
-		if quotaPause {
+		pause, retryAt := s.processOneMultimodalJob(ctx, experimentID, job, cfg)
+		switch pause {
+		case pauseQuota:
 			_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='WAITING_FOR_QUOTA',completed_at=NULL WHERE id=?`, experimentID)
-			s.scheduleMultimodalQuotaResume(experimentID, retryAt)
+			s.scheduleMultimodalResume(experimentID, retryAt, "RATE_LIMITED", "WAITING_FOR_QUOTA")
+			return
+		case pauseTransient:
+			_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='WAITING_FOR_RETRY',completed_at=NULL WHERE id=?`, experimentID)
+			s.scheduleMultimodalResume(experimentID, retryAt, "RETRY_SCHEDULED", "WAITING_FOR_RETRY")
 			return
 		}
 	}
 	s.finalizeMultimodalExperiment(ctx, experimentID, cfg)
 }
 
-func (s *Server) processOneMultimodalJob(ctx context.Context, experimentID string, job multimodalJobRow, cfg map[string]any) (bool, time.Time) {
-	const maxAttempts = 3
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		_, _ = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PROCESSING',attempt_count=attempt_count+1,started_at=COALESCE(started_at,NOW(6)),last_error=NULL,next_retry_at=NULL WHERE id=?`, job.ID)
-		r, err := s.store.Get(ctx, job.StorageKey)
-		if err != nil {
-			s.recordMultimodalJobError(ctx, job.ID, err, attempt == maxAttempts)
-			if attempt < maxAttempts {
-				time.Sleep(time.Duration(attempt*2) * time.Second)
-			}
-			continue
+func (s *Server) processOneMultimodalJob(ctx context.Context, experimentID string, job multimodalJobRow, cfg map[string]any) (multimodalPauseKind, time.Time) {
+	const maxAttempts = 4
+	attempt := job.AttemptCount + 1
+	if attempt > maxAttempts {
+		s.recordMultimodalJobError(ctx, job.ID, fmt.Errorf("multimodal retry budget exhausted"), true)
+		return pauseNone, time.Time{}
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PROCESSING',attempt_count=attempt_count+1,started_at=COALESCE(started_at,NOW(6)),last_error=NULL,next_retry_at=NULL WHERE id=?`, job.ID)
+
+	r, err := s.store.Get(ctx, job.StorageKey)
+	if err != nil {
+		s.recordMultimodalJobError(ctx, job.ID, err, attempt >= maxAttempts)
+		return pauseNone, time.Time{}
+	}
+	data, readErr := io.ReadAll(io.LimitReader(r, s.cfg.MaxUploadBytes+1))
+	_ = r.Close()
+	if readErr != nil {
+		err = readErr
+	} else if int64(len(data)) > s.cfg.MaxUploadBytes {
+		err = fmt.Errorf("document exceeds configured upload limit")
+	}
+	if err != nil {
+		s.recordMultimodalJobError(ctx, job.ID, err, attempt >= maxAttempts)
+		return pauseNone, time.Time{}
+	}
+
+	expiresAt := ""
+	if job.GeminiFileExpiresAt.Valid {
+		expiresAt = job.GeminiFileExpiresAt.Time.UTC().Format(time.RFC3339Nano)
+		// Do not reuse an expired/near-expired Gemini file.
+		if time.Until(job.GeminiFileExpiresAt.Time) < time.Minute {
+			job.GeminiFileName, job.GeminiFileURI, expiresAt = "", "", ""
 		}
-		data, readErr := io.ReadAll(io.LimitReader(r, s.cfg.MaxUploadBytes+1))
-		_ = r.Close()
-		if readErr != nil {
-			err = readErr
-		} else if int64(len(data)) > s.cfg.MaxUploadBytes {
-			err = fmt.Errorf("document exceeds configured upload limit")
+	}
+	req := intelligence.MultimodalClassificationRequest{Configuration: cfg, EvalSamples: []intelligence.MultimodalSample{{
+		DocumentID: job.DocumentID, Filename: job.Filename, PDFBase64: base64.StdEncoding.EncodeToString(data), Label: job.ActualClass,
+		GeminiFileName: job.GeminiFileName, GeminiFileURI: job.GeminiFileURI, GeminiFileExpiresAt: expiresAt,
+	}}}
+	callCtx, cancel := context.WithTimeout(ctx, 360*time.Second)
+	result, callErr := s.intel.RunMultimodalZeroShot(callCtx, req)
+	cancel()
+	err = callErr
+
+	if retryAfter, message, fileMeta, ok := multimodalQuotaRetry(err); ok {
+		retryAt := time.Now().UTC().Add(maxDuration(retryAfter, 5*time.Second))
+		message = truncateMultimodalError(message)
+		_, _ = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='RATE_LIMITED',attempt_count=IF(attempt_count>0,attempt_count-1,0),last_error=?,next_retry_at=?,gemini_file_name=?,gemini_file_uri=?,gemini_file_expires_at=?,completed_at=NULL WHERE id=?`, message, retryAt, fileMeta.Name, fileMeta.URI, fileMeta.ExpiresAt, job.ID)
+		return pauseQuota, retryAt
+	}
+	if retryAfter, message, fileMeta, ok := multimodalTransientRetry(err, attempt); ok {
+		if attempt >= maxAttempts {
+			s.recordMultimodalJobError(ctx, job.ID, fmt.Errorf("%s", message), true)
+			return pauseNone, time.Time{}
+		}
+		retryAt := time.Now().UTC().Add(retryAfter)
+		message = truncateMultimodalError(message)
+		_, _ = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='RETRY_SCHEDULED',last_error=?,next_retry_at=?,gemini_file_name=?,gemini_file_uri=?,gemini_file_expires_at=?,completed_at=NULL WHERE id=?`, message, retryAt, fileMeta.Name, fileMeta.URI, fileMeta.ExpiresAt, job.ID)
+		return pauseTransient, retryAt
+	}
+
+	if err == nil && len(result.Predictions) > 0 {
+		p := result.Predictions[0]
+		_, err = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='COMPLETED',predicted_class=?,confidence=?,last_error=NULL,next_retry_at=NULL,gemini_file_name=NULL,gemini_file_uri=NULL,gemini_file_expires_at=NULL,completed_at=NOW(6) WHERE id=?`, p.PredictedClass, p.Confidence, job.ID)
+		if err == nil {
+			_, err = s.db.ExecContext(ctx, `INSERT INTO classification_results (id,experiment_id,document_id,split,actual_class,predicted_class,confidence,correct) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE split=VALUES(split),actual_class=VALUES(actual_class),predicted_class=VALUES(predicted_class),confidence=VALUES(confidence),correct=VALUES(correct),created_at=CURRENT_TIMESTAMP(6)`, uuid.NewString(), experimentID, job.DocumentID, job.Split, p.ActualClass, p.PredictedClass, p.Confidence, p.Correct)
 		}
 		if err == nil {
-			req := intelligence.MultimodalClassificationRequest{Configuration: cfg, EvalSamples: []intelligence.MultimodalSample{{DocumentID: job.DocumentID, Filename: job.Filename, PDFBase64: base64.StdEncoding.EncodeToString(data), Label: job.ActualClass}}}
-			callCtx, cancel := context.WithTimeout(ctx, 360*time.Second)
-			result, callErr := s.intel.RunMultimodalZeroShot(callCtx, req)
-			cancel()
-			err = callErr
-			if retryAfter, message, ok := multimodalQuotaRetry(err); ok {
-				retryAt := time.Now().UTC().Add(retryAfter)
-				if retryAfter < 5*time.Second {
-					retryAt = time.Now().UTC().Add(5 * time.Second)
-				}
-				if len(message) > 2000 {
-					message = message[:2000]
-				}
-				// Quota is not a model attempt failure. Undo the increment so the
-				// document keeps its retry budget when quota becomes available.
-				_, _ = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='RATE_LIMITED',attempt_count=IF(attempt_count>0,attempt_count-1,0),last_error=?,next_retry_at=?,completed_at=NULL WHERE id=?`, message, retryAt, job.ID)
-				return true, retryAt
-			}
-			if err == nil && len(result.Predictions) > 0 {
-				p := result.Predictions[0]
-				_, err = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='COMPLETED',predicted_class=?,confidence=?,last_error=NULL,next_retry_at=NULL,completed_at=NOW(6) WHERE id=?`, p.PredictedClass, p.Confidence, job.ID)
-				if err == nil {
-					_, err = s.db.ExecContext(ctx, `INSERT INTO classification_results (id,experiment_id,document_id,split,actual_class,predicted_class,confidence,correct) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE split=VALUES(split),actual_class=VALUES(actual_class),predicted_class=VALUES(predicted_class),confidence=VALUES(confidence),correct=VALUES(correct),created_at=CURRENT_TIMESTAMP(6)`, uuid.NewString(), experimentID, job.DocumentID, job.Split, p.ActualClass, p.PredictedClass, p.Confidence, p.Correct)
-				}
-				if err == nil {
-					return false, time.Time{}
-				}
-			}
-			if err == nil {
-				err = fmt.Errorf("multimodal classifier returned no prediction")
-			}
-		}
-		s.recordMultimodalJobError(ctx, job.ID, err, attempt == maxAttempts)
-		if attempt < maxAttempts {
-			time.Sleep(time.Duration(attempt*2) * time.Second)
+			return pauseNone, time.Time{}
 		}
 	}
-	return false, time.Time{}
+	if err == nil {
+		err = fmt.Errorf("multimodal classifier returned no prediction")
+	}
+	s.recordMultimodalJobError(ctx, job.ID, err, attempt >= maxAttempts)
+	return pauseNone, time.Time{}
 }
 
-func multimodalQuotaRetry(err error) (time.Duration, string, bool) {
-	if err == nil {
-		return 0, "", false
+type geminiFileMeta struct {
+	Name      string
+	URI       string
+	ExpiresAt any
+}
+
+func truncateMultimodalError(message string) string {
+	if len(message) > 2000 {
+		return message[:2000]
 	}
-	var httpErr *intelligence.HTTPError
-	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusTooManyRequests {
-		return 0, "", false
+	return message
+}
+
+func maxDuration(a, b time.Duration) time.Duration {
+	if a > b {
+		return a
 	}
+	return b
+}
+
+func decodeMultimodalHTTPDetail(err error) (*intelligence.HTTPError, struct {
+	Detail struct {
+		Code              string `json:"code"`
+		Message           string `json:"message"`
+		RetryAfterSeconds *int   `json:"retry_after_seconds"`
+		GeminiFile        struct {
+			Name      string `json:"name"`
+			URI       string `json:"uri"`
+			ExpiresAt string `json:"expires_at"`
+		} `json:"gemini_file"`
+	} `json:"detail"`
+}, bool) {
 	var payload struct {
 		Detail struct {
 			Code              string `json:"code"`
 			Message           string `json:"message"`
 			RetryAfterSeconds *int   `json:"retry_after_seconds"`
+			GeminiFile        struct {
+				Name      string `json:"name"`
+				URI       string `json:"uri"`
+				ExpiresAt string `json:"expires_at"`
+			} `json:"gemini_file"`
 		} `json:"detail"`
 	}
-	if json.Unmarshal(httpErr.Body, &payload) != nil || payload.Detail.Code != "GEMINI_QUOTA_EXHAUSTED" {
-		return 0, "", false
+	var httpErr *intelligence.HTTPError
+	if !errors.As(err, &httpErr) || json.Unmarshal(httpErr.Body, &payload) != nil {
+		return nil, payload, false
+	}
+	return httpErr, payload, true
+}
+
+func parseGeminiFileMeta(payload struct {
+	Detail struct {
+		Code              string `json:"code"`
+		Message           string `json:"message"`
+		RetryAfterSeconds *int   `json:"retry_after_seconds"`
+		GeminiFile        struct {
+			Name      string `json:"name"`
+			URI       string `json:"uri"`
+			ExpiresAt string `json:"expires_at"`
+		} `json:"gemini_file"`
+	} `json:"detail"`
+}) geminiFileMeta {
+	m := geminiFileMeta{Name: payload.Detail.GeminiFile.Name, URI: payload.Detail.GeminiFile.URI}
+	if payload.Detail.GeminiFile.ExpiresAt != "" {
+		if t, err := time.Parse(time.RFC3339Nano, payload.Detail.GeminiFile.ExpiresAt); err == nil {
+			m.ExpiresAt = t
+		}
+	}
+	return m
+}
+
+func multimodalQuotaRetry(err error) (time.Duration, string, geminiFileMeta, bool) {
+	if err == nil {
+		return 0, "", geminiFileMeta{}, false
+	}
+	httpErr, payload, ok := decodeMultimodalHTTPDetail(err)
+	if !ok || httpErr.StatusCode != http.StatusTooManyRequests || payload.Detail.Code != "GEMINI_QUOTA_EXHAUSTED" {
+		return 0, "", geminiFileMeta{}, false
 	}
 	seconds := 300
 	if payload.Detail.RetryAfterSeconds != nil && *payload.Detail.RetryAfterSeconds > 0 {
@@ -304,7 +400,27 @@ func multimodalQuotaRetry(err error) (time.Duration, string, bool) {
 	if message == "" {
 		message = "Gemini quota exhausted"
 	}
-	return time.Duration(seconds) * time.Second, message, true
+	return time.Duration(seconds) * time.Second, message, parseGeminiFileMeta(payload), true
+}
+
+func multimodalTransientRetry(err error, attempt int) (time.Duration, string, geminiFileMeta, bool) {
+	if err == nil {
+		return 0, "", geminiFileMeta{}, false
+	}
+	httpErr, payload, ok := decodeMultimodalHTTPDetail(err)
+	if !ok || httpErr.StatusCode != http.StatusServiceUnavailable || payload.Detail.Code != "GEMINI_TEMPORARILY_UNAVAILABLE" {
+		return 0, "", geminiFileMeta{}, false
+	}
+	// Three retries after the initial call: 30s, 60s, 120s, unless Gemini provides a longer Retry-After.
+	seconds := 30 * (1 << max(0, attempt-1))
+	if payload.Detail.RetryAfterSeconds != nil && *payload.Detail.RetryAfterSeconds > seconds {
+		seconds = *payload.Detail.RetryAfterSeconds
+	}
+	message := payload.Detail.Message
+	if message == "" {
+		message = "Gemini temporarily unavailable"
+	}
+	return time.Duration(seconds) * time.Second, message, parseGeminiFileMeta(payload), true
 }
 
 func (s *Server) recordMultimodalJobError(ctx context.Context, jobID string, cause error, terminal bool) {
@@ -320,11 +436,16 @@ func (s *Server) recordMultimodalJobError(ctx context.Context, jobID string, cau
 }
 
 func (s *Server) finalizeMultimodalExperiment(ctx context.Context, experimentID string, cfg map[string]any) {
-	var pending, processing, rateLimited, failed, completed int
-	_ = s.db.QueryRowContext(ctx, `SELECT SUM(status='PENDING'),SUM(status='PROCESSING'),SUM(status='RATE_LIMITED'),SUM(status='FAILED'),SUM(status='COMPLETED') FROM multimodal_experiment_jobs WHERE experiment_id=?`, experimentID).Scan(&pending, &processing, &rateLimited, &failed, &completed)
+	var pending, processing, rateLimited, retryScheduled, failed, completed int
+	_ = s.db.QueryRowContext(ctx, `SELECT SUM(status='PENDING'),SUM(status='PROCESSING'),SUM(status='RATE_LIMITED'),SUM(status='RETRY_SCHEDULED'),SUM(status='FAILED'),SUM(status='COMPLETED') FROM multimodal_experiment_jobs WHERE experiment_id=?`, experimentID).Scan(&pending, &processing, &rateLimited, &retryScheduled, &failed, &completed)
 	if rateLimited > 0 {
 		_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='WAITING_FOR_QUOTA',completed_at=NULL WHERE id=?`, experimentID)
-		s.scheduleMultimodalQuotaResume(experimentID, time.Time{})
+		s.scheduleMultimodalResume(experimentID, time.Time{}, "RATE_LIMITED", "WAITING_FOR_QUOTA")
+		return
+	}
+	if retryScheduled > 0 {
+		_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='WAITING_FOR_RETRY',completed_at=NULL WHERE id=?`, experimentID)
+		s.scheduleMultimodalResume(experimentID, time.Time{}, "RETRY_SCHEDULED", "WAITING_FOR_RETRY")
 		return
 	}
 	if pending > 0 || processing > 0 {
@@ -427,10 +548,10 @@ func (s *Server) markMultimodalExperimentFailed(ctx context.Context, experimentI
 	_ = cause
 }
 
-func (s *Server) scheduleMultimodalQuotaResume(experimentID string, knownRetryAt time.Time) {
+func (s *Server) scheduleMultimodalResume(experimentID string, knownRetryAt time.Time, jobStatus, experimentStatus string) {
 	if knownRetryAt.IsZero() {
 		var retry sql.NullTime
-		if err := s.db.QueryRow(`SELECT MIN(next_retry_at) FROM multimodal_experiment_jobs WHERE experiment_id=? AND status='RATE_LIMITED'`, experimentID).Scan(&retry); err != nil || !retry.Valid {
+		if err := s.db.QueryRow(`SELECT MIN(next_retry_at) FROM multimodal_experiment_jobs WHERE experiment_id=? AND status=?`, experimentID, jobStatus).Scan(&retry); err != nil || !retry.Valid {
 			return
 		}
 		knownRetryAt = retry.Time
@@ -440,18 +561,18 @@ func (s *Server) scheduleMultimodalQuotaResume(experimentID string, knownRetryAt
 		if delay > 0 {
 			time.Sleep(delay + 500*time.Millisecond)
 		}
-		s.resumeQuotaLimitedExperiment(experimentID)
+		s.resumeScheduledMultimodalExperiment(experimentID, jobStatus, experimentStatus)
 	}(knownRetryAt)
 }
 
-func (s *Server) resumeQuotaLimitedExperiment(experimentID string) {
+func (s *Server) resumeScheduledMultimodalExperiment(experimentID, jobStatus, experimentStatus string) {
 	ctx := context.Background()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE experiments SET status='QUEUED' WHERE id=? AND status='WAITING_FOR_QUOTA' AND EXISTS (SELECT 1 FROM multimodal_experiment_jobs WHERE experiment_id=? AND status='RATE_LIMITED' AND next_retry_at<=NOW(6))`, experimentID, experimentID)
+	res, err := tx.ExecContext(ctx, `UPDATE experiments SET status='QUEUED' WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM multimodal_experiment_jobs WHERE experiment_id=? AND status=? AND next_retry_at<=NOW(6))`, experimentID, experimentStatus, experimentID, jobStatus)
 	if err != nil {
 		return
 	}
@@ -459,7 +580,7 @@ func (s *Server) resumeQuotaLimitedExperiment(experimentID string) {
 	if n == 0 {
 		return
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PENDING',next_retry_at=NULL,last_error=NULL WHERE experiment_id=? AND status='RATE_LIMITED' AND next_retry_at<=NOW(6)`, experimentID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='PENDING',next_retry_at=NULL,last_error=NULL WHERE experiment_id=? AND status=? AND next_retry_at<=NOW(6)`, experimentID, jobStatus); err != nil {
 		return
 	}
 	if err = tx.Commit(); err != nil {
@@ -471,7 +592,7 @@ func (s *Server) resumeQuotaLimitedExperiment(experimentID string) {
 func (s *Server) resumeMultimodalExperiments() {
 	time.Sleep(750 * time.Millisecond)
 	ctx := context.Background()
-	rows, err := s.db.QueryContext(ctx, `SELECT id,status FROM experiments WHERE pipeline_name='multimodal_zero_shot' AND status IN ('QUEUED','RUNNING','WAITING_FOR_QUOTA')`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,status FROM experiments WHERE pipeline_name='multimodal_zero_shot' AND status IN ('QUEUED','RUNNING','WAITING_FOR_QUOTA','WAITING_FOR_RETRY')`)
 	if err != nil {
 		return
 	}
@@ -485,13 +606,17 @@ func (s *Server) resumeMultimodalExperiments() {
 	}
 	rows.Close()
 	for _, item := range items {
-		if item.status == "WAITING_FOR_QUOTA" {
+		if item.status == "WAITING_FOR_QUOTA" || item.status == "WAITING_FOR_RETRY" {
+			jobStatus, expStatus := "RATE_LIMITED", "WAITING_FOR_QUOTA"
+			if item.status == "WAITING_FOR_RETRY" {
+				jobStatus, expStatus = "RETRY_SCHEDULED", "WAITING_FOR_RETRY"
+			}
 			var due int
-			_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM multimodal_experiment_jobs WHERE experiment_id=? AND status='RATE_LIMITED' AND next_retry_at<=NOW(6)`, item.id).Scan(&due)
+			_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM multimodal_experiment_jobs WHERE experiment_id=? AND status=? AND next_retry_at<=NOW(6)`, item.id, jobStatus).Scan(&due)
 			if due > 0 {
-				s.resumeQuotaLimitedExperiment(item.id)
+				s.resumeScheduledMultimodalExperiment(item.id, jobStatus, expStatus)
 			} else {
-				s.scheduleMultimodalQuotaResume(item.id, time.Time{})
+				s.scheduleMultimodalResume(item.id, time.Time{}, jobStatus, expStatus)
 			}
 			continue
 		}

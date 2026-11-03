@@ -220,10 +220,13 @@ func (c *Client) RunLayoutBaseline(ctx context.Context, in LayoutBaselineRequest
 }
 
 type MultimodalSample struct {
-	DocumentID string `json:"document_id"`
-	Filename   string `json:"filename"`
-	PDFBase64  string `json:"pdf_base64"`
-	Label      string `json:"label"`
+	DocumentID          string `json:"document_id"`
+	Filename            string `json:"filename"`
+	PDFBase64           string `json:"pdf_base64"`
+	Label               string `json:"label"`
+	GeminiFileName      string `json:"gemini_file_name,omitempty"`
+	GeminiFileURI       string `json:"gemini_file_uri,omitempty"`
+	GeminiFileExpiresAt string `json:"gemini_file_expires_at,omitempty"`
 }
 
 type MultimodalClassificationRequest struct {
