@@ -21,6 +21,31 @@ PROMPT_VERSION = "health-admin-doc-classification-v1"
 logger = logging.getLogger("health_admin.gemini")
 
 
+class GeminiQuotaError(RuntimeError):
+    def __init__(self, message: str, retry_after_seconds: int | None = None, status_code: int = 429):
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+        self.status_code = status_code
+
+
+def _quota_retry_seconds(body: str) -> int | None:
+    try:
+        payload = json.loads(body)
+    except Exception:
+        return None
+    details = ((payload.get("error") or {}).get("details") or []) if isinstance(payload, dict) else []
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        retry = detail.get("retryDelay")
+        if isinstance(retry, str) and retry.endswith("s"):
+            try:
+                return max(1, int(float(retry[:-1])))
+            except ValueError:
+                pass
+    return None
+
+
 def _debug_enabled() -> bool:
     return os.environ.get("GEMINI_DEBUG_LOG", "false").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -125,6 +150,17 @@ def _upstream_error(prefix: str, exc: Exception) -> RuntimeError:
         except Exception:
             body = ""
         _debug("upstream_http_error", phase=prefix, status=exc.code, reason=str(exc.reason), body=body)
+        if exc.code == 429:
+            retry_after = _quota_retry_seconds(body)
+            message = f"{prefix} quota exhausted"
+            try:
+                parsed = json.loads(body)
+                upstream_message = ((parsed.get("error") or {}).get("message") or "").strip()
+                if upstream_message:
+                    message = upstream_message
+            except Exception:
+                pass
+            return GeminiQuotaError(message, retry_after_seconds=retry_after, status_code=429)
         return RuntimeError(f"{prefix} returned HTTP {exc.code}: {body or exc.reason}")
     if isinstance(exc, urllib.error.URLError):
         _debug("upstream_url_error", phase=prefix, reason=str(exc.reason))

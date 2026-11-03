@@ -10,7 +10,7 @@ import re
 
 from baseline import TextSample, run_text_baseline
 from layout_baseline import LayoutElement, LayoutSample, run_layout_baseline
-from multimodal_classifier import MultimodalSample, run_multimodal_zero_shot
+from multimodal_classifier import GeminiQuotaError, MultimodalSample, run_multimodal_zero_shot
 
 app = FastAPI(title="Health Admin Document Intelligence", version="0.4.0")
 
@@ -398,5 +398,14 @@ def classify_multimodal_zero_shot(request: MultimodalClassificationRequest):
         return run_multimodal_zero_shot(samples, request.configuration)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GeminiQuotaError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "GEMINI_QUOTA_EXHAUSTED",
+                "message": str(exc),
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+        ) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

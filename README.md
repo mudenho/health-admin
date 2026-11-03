@@ -168,3 +168,6 @@ Multimodal validation is asynchronous and persisted in MySQL. The Research UI sh
 
 ## Gemini debug logging
 To troubleshoot EXP-003 upstream failures, set `GEMINI_DEBUG_LOG=true` on the intelligence service. Debug logs include request phase, endpoint, model, filename, PDF byte count/SHA-256 prefix, Files API metadata, sanitized generateContent payload, HTTP status, and response/error body. The Gemini API key and raw PDF/base64 bytes are never logged. Disable after troubleshooting.
+
+### EXP-003 quota-aware execution
+Multimodal experiments persist Gemini quota exhaustion as `WAITING_FOR_QUOTA` / `RATE_LIMITED` and automatically resume at the upstream `RetryInfo.retryDelay` time. Migration 008 adds the required states and `next_retry_at` field.

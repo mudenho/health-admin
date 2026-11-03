@@ -16,6 +16,15 @@ type Client struct {
 	http    *http.Client
 }
 
+type HTTPError struct {
+	StatusCode int
+	Body       []byte
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("intelligence service returned HTTP %d: %s", e.StatusCode, string(e.Body))
+}
+
 type ProcessResponse struct {
 	PageCount     int    `json:"page_count"`
 	SourceType    string `json:"source_type"`
@@ -238,8 +247,8 @@ func (c *Client) RunMultimodalZeroShot(ctx context.Context, in MultimodalClassif
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		return nil, fmt.Errorf("intelligence multimodal classifier returned %s: %s", resp.Status, string(b))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: b}
 	}
 	var out TextBaselineResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {

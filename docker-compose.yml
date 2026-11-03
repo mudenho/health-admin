@@ -21,6 +21,7 @@ services:
       PORT: 7002
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+      GEMINI_DEBUG_LOG: ${GEMINI_DEBUG_LOG:-false}
     ports:
       - "7002:7002"
 
