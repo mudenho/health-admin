@@ -191,3 +191,7 @@ All due-time SQL comparisons use `UTC_TIMESTAMP(6)` to avoid MySQL session timez
 
 ### EXP-003 provider circuit breaker
 Repeated Gemini 503/temporary-unavailability responses now open a model-wide circuit breaker. EXP-003 pauses as `WAITING_FOR_PROVIDER`, resumes automatically after a 5/10/20-minute cooldown, reuses active Gemini Files API uploads, and preserves the fixed model for research validity. See `docs/research/EXP_003_PROVIDER_CIRCUIT_BREAKER.md`.
+
+
+## EXP-003B model alternative
+The Research page now includes an EXP-003B preset using `gemini-3.5-flash-lite`. Multimodal experiment registration persists the selected provider model ID in `configuration_json`; changing the display label alone no longer silently leaves the provider model at Gemini 3.8 Flash.
