@@ -573,12 +573,21 @@ func (s *Server) runMultimodalExperiment(c *gin.Context) {
 	if in.EvaluationSplit == "" {
 		in.EvaluationSplit = "VALIDATION"
 	}
-	if in.EvaluationSplit != "VALIDATION" && in.EvaluationSplit != "TEST" {
-		c.JSON(400, gin.H{"error": "evaluation_split must be VALIDATION or TEST"})
+	if in.EvaluationSplit != "VALIDATION" {
+		c.JSON(400, gin.H{"error": "multimodal model selection runs VALIDATION only; use /run-final-test for the locked TEST evaluation"})
+		return
+	}
+	var validationAlreadyCompleted int
+	if err := s.db.QueryRowContext(c, `SELECT COUNT(*) FROM experiment_metrics WHERE experiment_id=? AND evaluation_split='VALIDATION'`, experimentID).Scan(&validationAlreadyCompleted); err != nil {
+		c.JSON(500, gin.H{"error": "could not verify validation state"})
+		return
+	}
+	if validationAlreadyCompleted > 0 {
+		c.JSON(409, gin.H{"error": "VALIDATION has already been completed for this multimodal experiment and is frozen"})
 		return
 	}
 
-	progress, err := s.queueMultimodalExperiment(c.Request.Context(), experimentID, in.EvaluationSplit, false)
+	progress, err := s.queueMultimodalExperiment(c.Request.Context(), experimentID, "VALIDATION", false)
 	if err != nil {
 		writeMultimodalQueueError(c, err)
 		return

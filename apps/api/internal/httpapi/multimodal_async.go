@@ -232,7 +232,9 @@ func (s *Server) multimodalProgress(ctx context.Context, experimentID string) (g
 	for _, n := range counts {
 		total += n
 	}
-	out := gin.H{"experiment_id": experimentID, "status": experimentStatus, "total": total, "pending": counts["PENDING"], "processing": counts["PROCESSING"], "rate_limited": counts["RATE_LIMITED"], "retry_scheduled": counts["RETRY_SCHEDULED"], "deferred_provider": counts["DEFERRED_PROVIDER_ERROR"], "completed": counts["COMPLETED"], "failed": counts["FAILED"], "provider_pause_count": providerPauseCount, "jobs": jobs}
+	evaluationSplit := ""
+	_ = s.db.QueryRowContext(ctx, `SELECT split FROM multimodal_experiment_jobs WHERE experiment_id=? LIMIT 1`, experimentID).Scan(&evaluationSplit)
+	out := gin.H{"experiment_id": experimentID, "evaluation_split": evaluationSplit, "status": experimentStatus, "total": total, "pending": counts["PENDING"], "processing": counts["PROCESSING"], "rate_limited": counts["RATE_LIMITED"], "retry_scheduled": counts["RETRY_SCHEDULED"], "deferred_provider": counts["DEFERRED_PROVIDER_ERROR"], "completed": counts["COMPLETED"], "failed": counts["FAILED"], "provider_pause_count": providerPauseCount, "jobs": jobs}
 	if providerNextRetry.Valid {
 		out["provider_next_retry_at"] = providerNextRetry.Time.UTC().Format(time.RFC3339)
 	}
@@ -371,7 +373,11 @@ func (s *Server) processOneMultimodalJob(ctx context.Context, experimentID strin
 		p := result.Predictions[0]
 		_, err = s.db.ExecContext(ctx, `UPDATE multimodal_experiment_jobs SET status='COMPLETED',predicted_class=?,confidence=?,last_error=NULL,next_retry_at=NULL,gemini_file_name=NULL,gemini_file_uri=NULL,gemini_file_expires_at=NULL,completed_at=NOW(6) WHERE id=?`, p.PredictedClass, p.Confidence, job.ID)
 		if err == nil {
-			_, err = s.db.ExecContext(ctx, `INSERT INTO classification_results (id,experiment_id,document_id,split,actual_class,predicted_class,confidence,correct) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE split=VALUES(split),actual_class=VALUES(actual_class),predicted_class=VALUES(predicted_class),confidence=VALUES(confidence),correct=VALUES(correct),created_at=CURRENT_TIMESTAMP(6)`, uuid.NewString(), experimentID, job.DocumentID, job.Split, p.ActualClass, p.PredictedClass, p.Confidence, p.Correct)
+			if job.Split == "TEST" {
+				_, err = s.db.ExecContext(ctx, `INSERT INTO final_test_classification_results (id,experiment_id,document_id,actual_class,predicted_class,confidence,correct) VALUES (?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE actual_class=VALUES(actual_class),predicted_class=VALUES(predicted_class),confidence=VALUES(confidence),correct=VALUES(correct),created_at=CURRENT_TIMESTAMP(6)`, uuid.NewString(), experimentID, job.DocumentID, p.ActualClass, p.PredictedClass, p.Confidence, p.Correct)
+			} else {
+				_, err = s.db.ExecContext(ctx, `INSERT INTO classification_results (id,experiment_id,document_id,split,actual_class,predicted_class,confidence,correct) VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE split=VALUES(split),actual_class=VALUES(actual_class),predicted_class=VALUES(predicted_class),confidence=VALUES(confidence),correct=VALUES(correct),created_at=CURRENT_TIMESTAMP(6)`, uuid.NewString(), experimentID, job.DocumentID, job.Split, p.ActualClass, p.PredictedClass, p.Confidence, p.Correct)
+			}
 		}
 		if err == nil {
 			_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET provider_failure_streak=0,provider_pause_count=0,provider_next_retry_at=NULL WHERE id=?`, experimentID)
@@ -589,6 +595,12 @@ func (s *Server) finalizeMultimodalExperiment(ctx context.Context, experimentID 
 	result := buildZeroShotResult(preds, cfg)
 	split := "VALIDATION"
 	_ = s.db.QueryRowContext(ctx, `SELECT split FROM multimodal_experiment_jobs WHERE experiment_id=? LIMIT 1`, experimentID).Scan(&split)
+	if split == "TEST" {
+		if err := s.persistFinalTestExperiment(ctx, experimentID, result); err != nil {
+			s.markMultimodalExperimentFailed(ctx, experimentID, err)
+		}
+		return
+	}
 	if err := s.persistClassificationExperiment(ctx, experimentID, split, result); err != nil {
 		s.markMultimodalExperimentFailed(ctx, experimentID, err)
 	}

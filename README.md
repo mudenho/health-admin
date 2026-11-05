@@ -195,3 +195,6 @@ Repeated Gemini 503/temporary-unavailability responses now open a model-wide cir
 
 ## EXP-003B model alternative
 The Research page now includes an EXP-003B preset using `gemini-3.5-flash-lite`. Multimodal experiment registration persists the selected provider model ID in `configuration_json`; changing the display label alone no longer silently leaves the provider model at Gemini 3.8 Flash.
+
+## Final held-out TEST evaluation
+The Research UI supports a one-time locked TEST evaluation for the selected multimodal experiment. Validation metrics remain immutable; TEST predictions/metrics are persisted separately. See `docs/research/FINAL_TEST_PROTOCOL.md`.

@@ -85,6 +85,8 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/experiments/:id/run-text-baseline", s.runTextBaselineExperiment)
 	v1.POST("/experiments/:id/run-layout-baseline", s.runLayoutBaselineExperiment)
 	v1.POST("/experiments/:id/run-multimodal", s.runMultimodalExperiment)
+	v1.POST("/experiments/:id/run-final-test", s.runFinalTestExperiment)
+	v1.GET("/experiments/:id/final-test-results", s.getFinalTestResults)
 	v1.GET("/experiments/:id/multimodal-progress", s.getMultimodalProgress)
 	v1.POST("/experiments/:id/retry-multimodal", s.retryMultimodalFailures)
 	v1.POST("/experiments/:id/reset-multimodal-provider-session", s.resetMultimodalProviderSession)
