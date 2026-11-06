@@ -198,3 +198,7 @@ The Research page now includes an EXP-003B preset using `gemini-3.5-flash-lite`.
 
 ## Final held-out TEST evaluation
 The Research UI supports a one-time locked TEST evaluation for the selected multimodal experiment. Validation metrics remain immutable; TEST predictions/metrics are persisted separately. See `docs/research/FINAL_TEST_PROTOCOL.md`.
+
+## Extraction readiness / benchmark audit
+
+The Research page now derives an extraction benchmark audit from the existing reviewed/approved field annotations. `GET /api/v1/datasets/:id/extraction-readiness` reports class/split coverage, field inventory, explicit-absence semantics, candidate CORE/EXTENDED/RARE tiers, normalization/page-evidence warnings, and canonical field-name conflicts. See `docs/research/EXTRACTION_BENCHMARK_AUDIT.md`.

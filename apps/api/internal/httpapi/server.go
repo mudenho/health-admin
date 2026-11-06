@@ -79,6 +79,7 @@ func (s *Server) Router() *gin.Engine {
 	v1.GET("/datasets/:id/documents", s.listDatasetDocuments)
 	v1.POST("/datasets/:id/documents/:document_id", s.assignDocumentToDataset)
 	v1.GET("/datasets/:id/classification-readiness", s.validateDatasetForClassification)
+	v1.GET("/datasets/:id/extraction-readiness", s.getExtractionReadiness)
 	v1.POST("/experiments", s.createExperiment)
 	v1.GET("/experiments", s.listExperiments)
 	v1.PATCH("/experiments/:id", s.updateExperiment)
