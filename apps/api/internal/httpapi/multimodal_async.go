@@ -21,6 +21,7 @@ var (
 	errExperimentNotFound = errors.New("experiment not found")
 	errWrongPipeline      = errors.New("experiment pipeline must be multimodal_zero_shot")
 	errExperimentBusy     = errors.New("experiment is already queued or running")
+	errExperimentStopped  = errors.New("experiment has been stopped")
 	errNoEvalSamples      = errors.New("no ready evaluation documents")
 )
 
@@ -54,7 +55,7 @@ func writeMultimodalQueueError(c *gin.Context, err error) {
 		c.JSON(404, gin.H{"error": err.Error()})
 	case errors.Is(err, errWrongPipeline), errors.Is(err, errNoEvalSamples):
 		c.JSON(422, gin.H{"error": err.Error()})
-	case errors.Is(err, errExperimentBusy):
+	case errors.Is(err, errExperimentBusy), errors.Is(err, errExperimentStopped):
 		c.JSON(409, gin.H{"error": err.Error()})
 	default:
 		c.JSON(500, gin.H{"error": err.Error()})
@@ -71,6 +72,9 @@ func (s *Server) queueMultimodalExperiment(ctx context.Context, experimentID, sp
 	}
 	if pipeline != "multimodal_zero_shot" {
 		return nil, errWrongPipeline
+	}
+	if status == "STOPPED" {
+		return nil, errExperimentStopped
 	}
 	if !retryOnly && (status == "QUEUED" || status == "RUNNING" || status == "WAITING_FOR_QUOTA" || status == "WAITING_FOR_RETRY" || status == "WAITING_FOR_PROVIDER") {
 		return nil, errExperimentBusy
@@ -145,8 +149,8 @@ func (s *Server) retryMultimodalFailures(c *gin.Context) {
 func (s *Server) resetMultimodalProviderSession(c *gin.Context) {
 	experimentID := c.Param("id")
 	ctx := c.Request.Context()
-	var pipeline string
-	if err := s.db.QueryRowContext(ctx, `SELECT pipeline_name FROM experiments WHERE id=?`, experimentID).Scan(&pipeline); err != nil {
+	var pipeline, experimentStatus string
+	if err := s.db.QueryRowContext(ctx, `SELECT pipeline_name,status FROM experiments WHERE id=?`, experimentID).Scan(&pipeline, &experimentStatus); err != nil {
 		if err == sql.ErrNoRows {
 			c.JSON(404, gin.H{"error": "experiment not found"})
 			return
@@ -156,6 +160,10 @@ func (s *Server) resetMultimodalProviderSession(c *gin.Context) {
 	}
 	if pipeline != "multimodal_zero_shot" {
 		c.JSON(422, gin.H{"error": "experiment pipeline must be multimodal_zero_shot"})
+		return
+	}
+	if experimentStatus == "STOPPED" {
+		c.JSON(409, gin.H{"error": "stopped experiment cannot be reset"})
 		return
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -198,7 +206,7 @@ func (s *Server) multimodalProgress(ctx context.Context, experimentID string) (g
 		return nil, err
 	}
 	defer rows.Close()
-	counts := map[string]int{"PENDING": 0, "PROCESSING": 0, "RATE_LIMITED": 0, "RETRY_SCHEDULED": 0, "DEFERRED_PROVIDER_ERROR": 0, "COMPLETED": 0, "FAILED": 0}
+	counts := map[string]int{"PENDING": 0, "PROCESSING": 0, "RATE_LIMITED": 0, "RETRY_SCHEDULED": 0, "DEFERRED_PROVIDER_ERROR": 0, "COMPLETED": 0, "FAILED": 0, "CANCELLED": 0}
 	jobs := []gin.H{}
 	for rows.Next() {
 		var docID, filename, status, pred, errorMsg string
@@ -234,7 +242,7 @@ func (s *Server) multimodalProgress(ctx context.Context, experimentID string) (g
 	}
 	evaluationSplit := ""
 	_ = s.db.QueryRowContext(ctx, `SELECT split FROM multimodal_experiment_jobs WHERE experiment_id=? LIMIT 1`, experimentID).Scan(&evaluationSplit)
-	out := gin.H{"experiment_id": experimentID, "evaluation_split": evaluationSplit, "status": experimentStatus, "total": total, "pending": counts["PENDING"], "processing": counts["PROCESSING"], "rate_limited": counts["RATE_LIMITED"], "retry_scheduled": counts["RETRY_SCHEDULED"], "deferred_provider": counts["DEFERRED_PROVIDER_ERROR"], "completed": counts["COMPLETED"], "failed": counts["FAILED"], "provider_pause_count": providerPauseCount, "jobs": jobs}
+	out := gin.H{"experiment_id": experimentID, "evaluation_split": evaluationSplit, "status": experimentStatus, "total": total, "pending": counts["PENDING"], "processing": counts["PROCESSING"], "rate_limited": counts["RATE_LIMITED"], "retry_scheduled": counts["RETRY_SCHEDULED"], "deferred_provider": counts["DEFERRED_PROVIDER_ERROR"], "completed": counts["COMPLETED"], "failed": counts["FAILED"], "cancelled": counts["CANCELLED"], "provider_pause_count": providerPauseCount, "jobs": jobs}
 	if providerNextRetry.Valid {
 		out["provider_next_retry_at"] = providerNextRetry.Time.UTC().Format(time.RFC3339)
 	}

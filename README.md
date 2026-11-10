@@ -202,3 +202,7 @@ The Research UI supports a one-time locked TEST evaluation for the selected mult
 ## Extraction readiness / benchmark audit
 
 The Research page now derives an extraction benchmark audit from the existing reviewed/approved field annotations. `GET /api/v1/datasets/:id/extraction-readiness` reports class/split coverage, field inventory, explicit-absence semantics, candidate CORE/EXTENDED/RARE tiers, normalization/page-evidence warnings, and canonical field-name conflicts. See `docs/research/EXTRACTION_BENCHMARK_AUDIT.md`.
+
+## Frozen extraction benchmark
+
+The Research page can freeze the audited field-level corpus as `health-admin-extraction-v1`. The immutable snapshot distinguishes PRESENT, ABSENT, and manually verified TEMPLATE_PLACEHOLDER rows and is intended as the fixed evaluation source for EXP-004 and later extraction experiments. See `docs/research/EXTRACTION_BENCHMARK_FREEZE.md`.

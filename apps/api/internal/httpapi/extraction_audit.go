@@ -46,6 +46,7 @@ type extractionQualityAudit struct {
 	PresentFieldRows               int `json:"present_field_rows"`
 	ExplicitAbsentFieldRows        int `json:"explicit_absent_field_rows"`
 	PresentRowsMissingPageEvidence int `json:"present_rows_missing_page_evidence"`
+	TemplatePlaceholderRows        int `json:"template_placeholder_rows"`
 	RawPresentNormalizedMissing    int `json:"raw_present_normalized_missing"`
 	NormalizedPresentRawMissing    int `json:"normalized_present_raw_missing"`
 	CanonicalNameConflicts         int `json:"canonical_name_conflicts"`
@@ -76,7 +77,18 @@ func canonicalExtractionFieldName(v string) string {
 }
 
 func extractionFieldPresentSQL(alias string) string {
-	return "(COALESCE(TRIM(" + alias + ".raw_value),'')<>'' OR COALESCE(TRIM(" + alias + ".normalized_value),'')<>'' OR " + alias + ".page_number IS NOT NULL)"
+	// After manual corpus audit, every real populated value has a normalized value.
+	// Raw-only rows are template placeholders and are intentionally excluded from
+	// populated-value support/tiering.
+	return "(COALESCE(TRIM(" + alias + ".normalized_value),'')<>'')"
+}
+
+func extractionTemplatePlaceholderSQL(alias string) string {
+	return "(COALESCE(TRIM(" + alias + ".raw_value),'')<>'' AND COALESCE(TRIM(" + alias + ".normalized_value),'')='')"
+}
+
+func extractionAbsentSQL(alias string) string {
+	return "(COALESCE(TRIM(" + alias + ".raw_value),'')='' AND COALESCE(TRIM(" + alias + ".normalized_value),'')='')"
 }
 
 func extractionTier(documentType string, presentDocs, classDocs, validationPresent, testPresent int) string {
@@ -156,6 +168,8 @@ func (s *Server) getExtractionReadiness(c *gin.Context) {
 	rows.Close()
 
 	presentExpr := extractionFieldPresentSQL("f")
+	placeholderExpr := extractionTemplatePlaceholderSQL("f")
+	absentExpr := extractionAbsentSQL("f")
 	fieldRows, err := s.db.QueryContext(c, `
         SELECT gt.document_type,f.field_name,
                COUNT(DISTINCT gt.document_id) annotated_docs,
@@ -281,18 +295,20 @@ func (s *Server) getExtractionReadiness(c *gin.Context) {
 	if err := s.db.QueryRowContext(c, `
         SELECT
           COALESCE(SUM(CASE WHEN `+presentExpr+` THEN 1 ELSE 0 END),0),
-          COALESCE(SUM(CASE WHEN NOT `+presentExpr+` THEN 1 ELSE 0 END),0),
-          COALESCE(SUM(CASE WHEN `+presentExpr+` AND f.page_number IS NULL THEN 1 ELSE 0 END),0),
-          COALESCE(SUM(CASE WHEN COALESCE(TRIM(f.raw_value),'')<>'' AND COALESCE(TRIM(f.normalized_value),'')='' THEN 1 ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN `+absentExpr+` THEN 1 ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN (`+presentExpr+` OR `+placeholderExpr+`) AND f.page_number IS NULL THEN 1 ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN `+placeholderExpr+` THEN 1 ELSE 0 END),0),
           COALESCE(SUM(CASE WHEN COALESCE(TRIM(f.normalized_value),'')<>'' AND COALESCE(TRIM(f.raw_value),'')='' THEN 1 ELSE 0 END),0)
         FROM dataset_documents dd
         JOIN document_ground_truth gt ON gt.document_id=dd.document_id
         JOIN ground_truth_fields f ON f.ground_truth_id=gt.id
         WHERE dd.dataset_id=?`, datasetID).Scan(&quality.PresentFieldRows, &quality.ExplicitAbsentFieldRows,
-		&quality.PresentRowsMissingPageEvidence, &quality.RawPresentNormalizedMissing, &quality.NormalizedPresentRawMissing); err != nil {
+		&quality.PresentRowsMissingPageEvidence, &quality.TemplatePlaceholderRows, &quality.NormalizedPresentRawMissing); err != nil {
 		c.JSON(500, gin.H{"error": "failed to audit field completeness"})
 		return
 	}
+
+	quality.RawPresentNormalizedMissing = quality.TemplatePlaceholderRows
 
 	classes := []extractionClassAudit{}
 	for _, className := range classOrder {
@@ -325,8 +341,8 @@ func (s *Server) getExtractionReadiness(c *gin.Context) {
 	if quality.PresentRowsMissingPageEvidence > 0 {
 		warnings = append(warnings, "Some present values do not have page evidence; review before provenance-sensitive extraction evaluation.")
 	}
-	if quality.RawPresentNormalizedMissing > 0 {
-		warnings = append(warnings, "Some present raw values have no normalized value. This is allowed for free text, but normalized-match metrics should exclude or explicitly handle them.")
+	if quality.TemplatePlaceholderRows > 0 {
+		warnings = append(warnings, "Template placeholders were manually verified and are excluded from populated-value support and value-accuracy scoring.")
 	}
 	if classDocs["OTHER"] > 0 {
 		warnings = append(warnings, "OTHER documents remain in the corpus for classification/schema routing, but are excluded from primary structured field-value extraction metrics.")

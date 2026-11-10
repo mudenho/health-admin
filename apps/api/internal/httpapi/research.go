@@ -361,12 +361,12 @@ func (s *Server) updateExperiment(c *gin.Context) {
 		return
 	}
 	switch in.Status {
-	case "CREATED", "QUEUED", "RUNNING", "COMPLETED", "PARTIAL_FAILURE", "FAILED":
+	case "CREATED", "QUEUED", "RUNNING", "COMPLETED", "PARTIAL_FAILURE", "FAILED", "STOPPED":
 	default:
 		c.JSON(400, gin.H{"error": "invalid experiment status"})
 		return
 	}
-	q := `UPDATE experiments SET status=?, started_at=CASE WHEN ? IN ('QUEUED','RUNNING') OR ? IN ('COMPLETED','PARTIAL_FAILURE','FAILED') THEN COALESCE(started_at,NOW(6)) ELSE started_at END, completed_at=CASE WHEN ? IN ('COMPLETED','PARTIAL_FAILURE','FAILED') THEN NOW(6) ELSE completed_at END WHERE id=?`
+	q := `UPDATE experiments SET status=?, started_at=CASE WHEN ? IN ('QUEUED','RUNNING') OR ? IN ('COMPLETED','PARTIAL_FAILURE','FAILED','STOPPED') THEN COALESCE(started_at,NOW(6)) ELSE started_at END, completed_at=CASE WHEN ? IN ('COMPLETED','PARTIAL_FAILURE','FAILED','STOPPED') THEN NOW(6) ELSE completed_at END WHERE id=?`
 	res, err := s.db.ExecContext(c, q, in.Status, in.Status, in.Status, in.Status, id)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "experiment update failed"})
