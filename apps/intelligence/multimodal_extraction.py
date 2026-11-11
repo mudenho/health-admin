@@ -19,7 +19,8 @@ from multimodal_classifier import (
 )
 import urllib.request
 
-PROMPT_VERSION = "health-admin-structured-extraction-v1"
+PROMPT_VERSION_V1 = "health-admin-structured-extraction-v1"
+PROMPT_VERSION_V2 = "health-admin-structured-extraction-v2-schema-constrained"
 
 
 @dataclass(frozen=True)
@@ -34,7 +35,7 @@ class MultimodalExtractionSample:
     gemini_file_expires_at: str = ""
 
 
-def _prompt(document_type: str, fields: list[str]) -> str:
+def _prompt_v1(document_type: str, fields: list[str]) -> str:
     field_lines = "\n".join(f"- {f}" for f in fields)
     return f"""You are extracting structured administrative facts from one U.S. healthcare PDF for a research benchmark.
 The document class is already known: {document_type}.
@@ -64,11 +65,53 @@ Do not use markdown fences.
 """
 
 
+def _prompt_v2(document_type: str, fields: list[str]) -> str:
+    field_lines = "\n".join(f"- {f}" for f in fields)
+    return f"""You are performing schema-constrained structured extraction from one U.S. healthcare administrative PDF for a frozen research benchmark.
+The document class is already known: {document_type}.
+
+Extract ONLY the requested fields below. Use the complete PDF, including visual layout, tables, labels, rows, columns, headings, and nearby text.
+
+Requested fields:
+{field_lines}
+
+STRICT RULES:
+1. Return exactly one object for every requested field_name and copy each field_name exactly. Do not add fields.
+2. predicted_state is PRESENT only when a real populated value is explicitly supported by the PDF. Otherwise return ABSENT.
+3. Template placeholders such as [Date], [Member Name], XX/XX/XXXX, Insert Name, blank underscore lines, or instructional placeholder text are not real values; return ABSENT.
+4. Do not infer, calculate, paraphrase, summarize, expand, or complete missing information. When more than one candidate could match and the correct binding is not clear, return ABSENT rather than guess.
+5. raw_value must be the shortest exact transcription of the value as printed in the PDF, excluding the field label when practical. Preserve spelling, punctuation, capitalization, identifiers, and leading zeros.
+6. normalized_value must follow these canonical rules only:
+   - date: YYYY-MM-DD only when the full date is explicit and unambiguous;
+   - money: decimal digits with exactly two fractional digits, no currency symbol and no thousands separators, e.g. 1250.00;
+   - yes/no or boolean-like administrative fields: exactly Yes or No, never true/false/1/0;
+   - identifiers: exact trimmed identifier; preserve leading zeros and meaningful punctuation;
+   - names, denial reasons, service descriptions/types, appeal/deadline/timeline wording, statuses, and other free text: exact trimmed transcription; do not paraphrase or expand;
+   - if no deterministic normalization rule above applies, copy raw_value exactly into normalized_value.
+7. For tables, bind a value using both its row and column headers. Do not choose the nearest number if it belongs to another column or row.
+8. For repeated labels/values, use section context and page structure. Prefer the value explicitly associated with the requested concept; if association remains ambiguous, return ABSENT.
+9. page_number is 1-based and must be the page containing the supporting value when PRESENT; otherwise null.
+10. evidence_text must be a brief exact nearby phrase/table context that demonstrates the binding.
+11. confidence is 0 to 1 and reflects extraction confidence only.
+
+Return ONLY valid JSON in this exact top-level shape:
+{{"fields":[{{"field_name":"...","predicted_state":"PRESENT|ABSENT","raw_value":"","normalized_value":"","page_number":null,"evidence_text":"","confidence":0.0}}]}}
+Do not use markdown fences.
+"""
+
+
+def _prompt(document_type: str, fields: list[str], prompt_version: str) -> str:
+    if prompt_version == PROMPT_VERSION_V2:
+        return _prompt_v2(document_type, fields)
+    return _prompt_v1(document_type, fields)
+
+
 def extract_pdf_with_gemini(
     sample: MultimodalExtractionSample,
     model: str,
     api_key: str,
     timeout_seconds: int,
+    prompt_version: str = PROMPT_VERSION_V1,
 ) -> dict[str, Any]:
     if not api_key:
         raise ValueError("GEMINI_API_KEY is not configured")
@@ -103,7 +146,7 @@ def extract_pdf_with_gemini(
             "contents": [{
                 "role": "user",
                 "parts": [
-                    {"text": _prompt(sample.document_type, sample.fields)},
+                    {"text": _prompt(sample.document_type, sample.fields, prompt_version)},
                     {"file_data": {"mime_type": file_info.get("mime_type") or "application/pdf", "file_uri": file_info["uri"]}},
                 ],
             }],
@@ -193,7 +236,8 @@ def run_multimodal_extraction(samples: list[MultimodalExtractionSample], configu
     predictions: list[dict[str, Any]] = []
     usage_total: dict[str, float] = {}
     for sample in samples:
-        result = extract_pdf_with_gemini(sample, model, api_key, timeout_seconds)
+        prompt_version = str(cfg.get("prompt_version") or PROMPT_VERSION_V1)
+        result = extract_pdf_with_gemini(sample, model, api_key, timeout_seconds, prompt_version)
         predictions.extend(result["predictions"])
         usage = result.get("usage") or {}
         if isinstance(usage, dict):
@@ -203,10 +247,10 @@ def run_multimodal_extraction(samples: list[MultimodalExtractionSample], configu
     return {
         "pipeline": {
             "name": "multimodal_structured_extraction",
-            "version": "v1",
+            "version": "v2" if str(cfg.get("prompt_version") or PROMPT_VERSION_V1) == PROMPT_VERSION_V2 else "v1",
             "provider": "Google Gemini API",
             "model": model,
-            "prompt_version": PROMPT_VERSION,
+            "prompt_version": str(cfg.get("prompt_version") or PROMPT_VERSION_V1),
             "mode": "zero-shot multimodal PDF structured extraction",
             "uses_layout": True,
             "uses_images": True,

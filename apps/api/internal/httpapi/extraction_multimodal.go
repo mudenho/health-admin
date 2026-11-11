@@ -51,6 +51,36 @@ func (s *Server) registerExp006Preset(c *gin.Context) {
 	c.JSON(201, gin.H{"id": id, "name": "EXP-006 Multimodal Structured Extraction", "benchmark_id": benchmarkID, "status": "CREATED"})
 }
 
+func (s *Server) registerExp006BPreset(c *gin.Context) {
+	datasetID := c.Param("id")
+	var benchmarkID string
+	if err := s.db.QueryRowContext(c, `SELECT id FROM extraction_benchmarks WHERE dataset_id=? AND name='health-admin-extraction' AND version='v1' AND status='FROZEN'`, datasetID).Scan(&benchmarkID); err != nil {
+		c.JSON(409, gin.H{"error": "freeze health-admin-extraction-v1 before registering EXP-006B"})
+		return
+	}
+	var existing string
+	if err := s.db.QueryRowContext(c, `SELECT id FROM experiments WHERE name='EXP-006B Schema-Constrained Multimodal Extraction' AND dataset_id=? LIMIT 1`, datasetID).Scan(&existing); err == nil {
+		c.JSON(200, gin.H{"id": existing, "already_exists": true})
+		return
+	}
+	cfg, _ := json.Marshal(map[string]any{
+		"benchmark_id": benchmarkID, "field_tier": "CORE", "input": "original_pdf",
+		"uses_layout": true, "uses_images": true, "uses_llm": true,
+		"evaluation_split": "VALIDATION", "test_locked": true,
+		"model": "gemini-3.5-flash-lite", "request_timeout_seconds": 240,
+		"prompt_version":     "health-admin-structured-extraction-v2-schema-constrained",
+		"schema_constrained": true,
+	})
+	id := uuid.NewString()
+	_, err := s.db.ExecContext(c, `INSERT INTO experiments (id,name,description,pipeline_name,pipeline_version,model_name,model_version,prompt_version,schema_version,dataset_id,configuration_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		id, "EXP-006B Schema-Constrained Multimodal Extraction", "Schema-constrained multimodal CORE-field extraction on frozen health-admin-extraction-v1. Same Gemini 3.5 Flash-Lite model as EXP-006; only the output contract and normalization prompt are tightened.", "multimodal_extraction", "v2", "Gemini 3.5 Flash-Lite", "gemini-3.5-flash-lite", "health-admin-structured-extraction-v2-schema-constrained", "health-admin-extraction-v1", datasetID, string(cfg))
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to register EXP-006B", "detail": err.Error()})
+		return
+	}
+	c.JSON(201, gin.H{"id": id, "name": "EXP-006B Schema-Constrained Multimodal Extraction", "benchmark_id": benchmarkID, "status": "CREATED"})
+}
+
 func (s *Server) runMultimodalExtractionExperiment(c *gin.Context) {
 	experimentID := c.Param("id")
 	var pipeline, status, datasetID string

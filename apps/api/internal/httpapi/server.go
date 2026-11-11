@@ -90,6 +90,7 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/datasets/:id/register-exp004", s.registerExp004Preset)
 	v1.POST("/datasets/:id/register-exp005", s.registerExp005Preset)
 	v1.POST("/datasets/:id/register-exp006", s.registerExp006Preset)
+	v1.POST("/datasets/:id/register-exp006b", s.registerExp006BPreset)
 	v1.POST("/experiments/:id/run-text-extraction-baseline", s.runTextExtractionBaselineExperiment)
 	v1.POST("/experiments/:id/run-layout-extraction-baseline", s.runLayoutExtractionBaselineExperiment)
 	v1.POST("/experiments/:id/run-multimodal-extraction", s.runMultimodalExtractionExperiment)
