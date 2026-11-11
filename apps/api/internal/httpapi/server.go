@@ -32,6 +32,7 @@ func New(db *sql.DB, store *storage.Store, intel *intelligence.Client, cfg confi
 	go s.resumeMultimodalExperiments()
 	go s.runMultimodalScheduler()
 	go s.resumeMultimodalExtractionExperiments()
+	go s.resumeExtractionFinalTests()
 	go s.runMultimodalExtractionScheduler()
 	return s
 }
@@ -95,6 +96,10 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/experiments/:id/run-layout-extraction-baseline", s.runLayoutExtractionBaselineExperiment)
 	v1.POST("/experiments/:id/run-multimodal-extraction", s.runMultimodalExtractionExperiment)
 	v1.GET("/experiments/:id/multimodal-extraction-progress", s.getMultimodalExtractionProgress)
+	v1.POST("/experiments/:id/run-extraction-final-test", s.runExtractionFinalTest)
+	v1.GET("/experiments/:id/extraction-final-test-progress", s.getExtractionFinalTestProgress)
+	v1.GET("/experiments/:id/extraction-final-test-results", s.getExtractionFinalTestResults)
+	v1.POST("/experiments/:id/finalize-extraction-final-test", s.finalizeExtractionFinalTestFromStoredJobs)
 	v1.GET("/experiments/:id/extraction-results", s.getExtractionExperimentResults)
 	v1.POST("/experiments/:id/run-text-baseline", s.runTextBaselineExperiment)
 	v1.POST("/experiments/:id/run-layout-baseline", s.runLayoutBaselineExperiment)

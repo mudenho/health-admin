@@ -327,8 +327,22 @@ func (s *Server) persistTextExtractionExperiment(ctx context.Context, experiment
 	if _, err = tx.ExecContext(ctx, `INSERT INTO extraction_experiment_runs (id,experiment_id,benchmark_id,evaluation_split,status,metrics_json,model_json) VALUES (?,?,?,?, 'COMPLETED', ?,?)`, runID, experimentID, benchmarkID, split, metricsJSON, modelJSON); err != nil {
 		return err
 	}
+	seen := map[string]struct{}{}
 	for _, sco := range scored {
 		p, t := sco.TextExtractionPrediction, sco.Actual
+		key := t.DocumentID + "\x00" + t.FieldName
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		if t.ActualState != "PRESENT" {
+			t.ActualState = "ABSENT"
+		}
+		if p.PredictedState != "PRESENT" || strings.TrimSpace(p.RawValue) == "" {
+			p.PredictedState = "ABSENT"
+			p.RawValue = ""
+			p.NormalizedValue = ""
+		}
 		actualPresent := t.ActualState == "PRESENT"
 		predPresent := p.PredictedState == "PRESENT" && strings.TrimSpace(p.RawValue) != ""
 		presenceCorrect := actualPresent == predPresent
@@ -353,10 +367,13 @@ func (s *Server) persistTextExtractionExperiment(ctx context.Context, experiment
 }
 
 func (s *Server) getExtractionExperimentResults(c *gin.Context) {
-	experimentID := c.Param("id")
+	s.getExtractionExperimentResultsForSplit(c, c.Param("id"), "VALIDATION")
+}
+
+func (s *Server) getExtractionExperimentResultsForSplit(c *gin.Context, experimentID, wantedSplit string) {
 	var runID, split string
 	var metricsJSON, modelJSON []byte
-	if err := s.db.QueryRowContext(c, `SELECT id,evaluation_split,metrics_json,COALESCE(model_json,JSON_OBJECT()) FROM extraction_experiment_runs WHERE experiment_id=? AND evaluation_split='VALIDATION'`, experimentID).Scan(&runID, &split, &metricsJSON, &modelJSON); err == sql.ErrNoRows {
+	if err := s.db.QueryRowContext(c, `SELECT id,evaluation_split,metrics_json,COALESCE(model_json,JSON_OBJECT()) FROM extraction_experiment_runs WHERE experiment_id=? AND evaluation_split=?`, experimentID, wantedSplit).Scan(&runID, &split, &metricsJSON, &modelJSON); err == sql.ErrNoRows {
 		c.JSON(404, gin.H{"error": "extraction results not found"})
 		return
 	} else if err != nil {

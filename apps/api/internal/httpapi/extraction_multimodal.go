@@ -117,7 +117,7 @@ func (s *Server) runMultimodalExtractionExperiment(c *gin.Context) {
 	}
 
 	var jobs int
-	_ = s.db.QueryRowContext(c, `SELECT COUNT(*) FROM multimodal_extraction_jobs WHERE experiment_id=?`, experimentID).Scan(&jobs)
+	_ = s.db.QueryRowContext(c, `SELECT COUNT(*) FROM multimodal_extraction_jobs WHERE experiment_id=? AND split='VALIDATION'`, experimentID).Scan(&jobs)
 	if jobs == 0 {
 		rows, err := s.db.QueryContext(c, `SELECT b.document_id,b.document_type FROM extraction_benchmark_documents b WHERE b.benchmark_id=? AND b.split='VALIDATION' AND b.scope='PRIMARY_EXTRACTION' ORDER BY b.document_id`, benchmarkID)
 		if err != nil {
@@ -176,7 +176,7 @@ func (s *Server) multimodalExtractionProgress(ctx context.Context, experimentID 
 	if err := s.db.QueryRowContext(ctx, `SELECT status FROM experiments WHERE id=?`, experimentID).Scan(&status); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT j.document_id,d.original_filename,j.status,j.attempt_count,COALESCE(j.last_error,''),j.next_retry_at FROM multimodal_extraction_jobs j JOIN documents d ON d.id=j.document_id WHERE j.experiment_id=? ORDER BY d.original_filename`, experimentID)
+	rows, err := s.db.QueryContext(ctx, `SELECT j.document_id,d.original_filename,j.status,j.attempt_count,COALESCE(j.last_error,''),j.next_retry_at FROM multimodal_extraction_jobs j JOIN documents d ON d.id=j.document_id WHERE j.experiment_id=? AND j.split='VALIDATION' ORDER BY d.original_filename`, experimentID)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,7 @@ func (s *Server) processMultimodalExtractionExperiment(ctx context.Context, expe
 	}
 	cfg := map[string]any{}
 	_ = json.Unmarshal(cfgBytes, &cfg)
-	rows, err := s.db.QueryContext(ctx, `SELECT j.id,j.document_id,j.document_type,d.original_filename,d.storage_key,j.attempt_count,COALESCE(j.gemini_file_name,''),COALESCE(j.gemini_file_uri,''),j.gemini_file_expires_at FROM multimodal_extraction_jobs j JOIN documents d ON d.id=j.document_id WHERE j.experiment_id=? AND j.status='PENDING' ORDER BY d.original_filename`, experimentID)
+	rows, err := s.db.QueryContext(ctx, `SELECT j.id,j.document_id,j.document_type,d.original_filename,d.storage_key,j.attempt_count,COALESCE(j.gemini_file_name,''),COALESCE(j.gemini_file_uri,''),j.gemini_file_expires_at FROM multimodal_extraction_jobs j JOIN documents d ON d.id=j.document_id WHERE j.experiment_id=? AND j.split='VALIDATION' AND j.status='PENDING' ORDER BY d.original_filename`, experimentID)
 	if err != nil {
 		return
 	}
@@ -319,7 +319,7 @@ func (s *Server) failExtractionJob(ctx context.Context, jobID string, err error,
 
 func (s *Server) finalizeMultimodalExtractionExperiment(ctx context.Context, experimentID string, cfg map[string]any) {
 	var pending, processing, rate, retry, failed, completed int
-	_ = s.db.QueryRowContext(ctx, `SELECT SUM(status='PENDING'),SUM(status='PROCESSING'),SUM(status='RATE_LIMITED'),SUM(status='RETRY_SCHEDULED'),SUM(status='FAILED'),SUM(status='COMPLETED') FROM multimodal_extraction_jobs WHERE experiment_id=?`, experimentID).Scan(&pending, &processing, &rate, &retry, &failed, &completed)
+	_ = s.db.QueryRowContext(ctx, `SELECT SUM(status='PENDING'),SUM(status='PROCESSING'),SUM(status='RATE_LIMITED'),SUM(status='RETRY_SCHEDULED'),SUM(status='FAILED'),SUM(status='COMPLETED') FROM multimodal_extraction_jobs WHERE experiment_id=? AND split='VALIDATION'`, experimentID).Scan(&pending, &processing, &rate, &retry, &failed, &completed)
 	if rate > 0 {
 		_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='WAITING_FOR_QUOTA' WHERE id=?`, experimentID)
 		return
@@ -336,13 +336,13 @@ func (s *Server) finalizeMultimodalExtractionExperiment(ctx context.Context, exp
 		return
 	}
 	var benchmarkID string
-	_ = s.db.QueryRowContext(ctx, `SELECT benchmark_id FROM multimodal_extraction_jobs WHERE experiment_id=? LIMIT 1`, experimentID).Scan(&benchmarkID)
+	_ = s.db.QueryRowContext(ctx, `SELECT benchmark_id FROM multimodal_extraction_jobs WHERE experiment_id=? AND split='VALIDATION' LIMIT 1`, experimentID).Scan(&benchmarkID)
 	_, truth, err := s.loadFrozenTextExtractionValidation(ctx, benchmarkID, "VALIDATION")
 	if err != nil {
 		_, _ = s.db.ExecContext(ctx, `UPDATE experiments SET status='FAILED' WHERE id=?`, experimentID)
 		return
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT predictions_json,pipeline_json FROM multimodal_extraction_jobs WHERE experiment_id=? AND status='COMPLETED' ORDER BY document_id`, experimentID)
+	rows, err := s.db.QueryContext(ctx, `SELECT predictions_json,pipeline_json FROM multimodal_extraction_jobs WHERE experiment_id=? AND split='VALIDATION' AND status='COMPLETED' ORDER BY document_id`, experimentID)
 	if err != nil {
 		return
 	}
@@ -388,7 +388,7 @@ func (s *Server) resumeMultimodalExtractionExperiment(experimentID string) {
 		return
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE experiments SET status='QUEUED' WHERE id=? AND pipeline_name='multimodal_extraction' AND status IN ('WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER','WAITING_FOR_RETRY') AND EXISTS(SELECT 1 FROM multimodal_extraction_jobs WHERE experiment_id=? AND status IN ('RATE_LIMITED','RETRY_SCHEDULED') AND next_retry_at<=UTC_TIMESTAMP(6))`, experimentID, experimentID)
+	res, err := tx.ExecContext(ctx, `UPDATE experiments SET status='QUEUED' WHERE id=? AND pipeline_name='multimodal_extraction' AND status IN ('WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER','WAITING_FOR_RETRY') AND EXISTS(SELECT 1 FROM multimodal_extraction_jobs WHERE experiment_id=? AND split='VALIDATION' AND status IN ('RATE_LIMITED','RETRY_SCHEDULED') AND next_retry_at<=UTC_TIMESTAMP(6))`, experimentID, experimentID)
 	if err != nil {
 		return
 	}
@@ -396,7 +396,7 @@ func (s *Server) resumeMultimodalExtractionExperiment(experimentID string) {
 	if n == 0 {
 		return
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE multimodal_extraction_jobs SET status='PENDING',next_retry_at=NULL,last_error=NULL WHERE experiment_id=? AND status IN ('RATE_LIMITED','RETRY_SCHEDULED') AND next_retry_at<=UTC_TIMESTAMP(6)`, experimentID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE multimodal_extraction_jobs SET status='PENDING',next_retry_at=NULL,last_error=NULL WHERE experiment_id=? AND split='VALIDATION' AND status IN ('RATE_LIMITED','RETRY_SCHEDULED') AND next_retry_at<=UTC_TIMESTAMP(6)`, experimentID); err != nil {
 		return
 	}
 	if tx.Commit() != nil {
@@ -408,20 +408,25 @@ func (s *Server) runMultimodalExtractionScheduler() {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
-		rows, err := s.db.Query(`SELECT DISTINCT experiment_id FROM multimodal_extraction_jobs WHERE status IN ('RATE_LIMITED','RETRY_SCHEDULED') AND next_retry_at<=UTC_TIMESTAMP(6)`)
+		rows, err := s.db.Query(`SELECT DISTINCT experiment_id,split FROM multimodal_extraction_jobs WHERE status IN ('RATE_LIMITED','RETRY_SCHEDULED') AND next_retry_at<=UTC_TIMESTAMP(6)`)
 		if err != nil {
 			continue
 		}
-		ids := []string{}
+		type due struct{ id, split string }
+		items := []due{}
 		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				ids = append(ids, id)
+			var item due
+			if rows.Scan(&item.id, &item.split) == nil {
+				items = append(items, item)
 			}
 		}
 		rows.Close()
-		for _, id := range ids {
-			s.resumeMultimodalExtractionExperiment(id)
+		for _, item := range items {
+			if item.split == "TEST" {
+				s.resumeExtractionFinalTest(item.id)
+			} else {
+				s.resumeMultimodalExtractionExperiment(item.id)
+			}
 		}
 	}
 }
@@ -437,7 +442,7 @@ func (s *Server) resumeMultimodalExtractionExperiments() {
 		}
 		rows.Close()
 		for _, id := range ids {
-			_, _ = s.db.Exec(`UPDATE multimodal_extraction_jobs SET status='PENDING',last_error=CONCAT(COALESCE(last_error,''),' Recovered after API restart.'),next_retry_at=NULL WHERE experiment_id=? AND status='PROCESSING'`, id)
+			_, _ = s.db.Exec(`UPDATE multimodal_extraction_jobs SET status='PENDING',last_error=CONCAT(COALESCE(last_error,''),' Recovered after API restart.'),next_retry_at=NULL WHERE experiment_id=? AND split='VALIDATION' AND status='PROCESSING'`, id)
 			_, _ = s.db.Exec(`UPDATE experiments SET status='QUEUED' WHERE id=?`, id)
 			go s.processMultimodalExtractionExperiment(context.Background(), id)
 		}
