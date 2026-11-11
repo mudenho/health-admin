@@ -144,7 +144,7 @@ func (s *Server) loadFrozenTextExtractionValidation(ctx context.Context, benchma
 
 	samples := make([]intelligence.TextExtractionSample, 0, len(docs))
 	for _, d := range docs {
-		rows, err := s.db.QueryContext(ctx, `SELECT page_number,text_content FROM document_pages WHERE document_id=? ORDER BY page_number`, d.id)
+		rows, err := s.db.QueryContext(ctx, `SELECT page_number,text FROM document_pages WHERE document_id=? ORDER BY page_number`, d.id)
 		if err != nil {
 			return nil, nil, err
 		}
