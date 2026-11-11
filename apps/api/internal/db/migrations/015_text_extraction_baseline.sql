@@ -1,0 +1,40 @@
+CREATE TABLE IF NOT EXISTS extraction_experiment_runs (
+    id CHAR(36) PRIMARY KEY,
+    experiment_id CHAR(36) NOT NULL,
+    benchmark_id CHAR(36) NOT NULL,
+    evaluation_split ENUM('VALIDATION','TEST') NOT NULL,
+    status ENUM('COMPLETED','FAILED') NOT NULL,
+    metrics_json JSON NOT NULL,
+    model_json JSON NULL,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uq_extraction_run_experiment_split (experiment_id, evaluation_split),
+    CONSTRAINT fk_extraction_run_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE,
+    CONSTRAINT fk_extraction_run_benchmark FOREIGN KEY (benchmark_id) REFERENCES extraction_benchmarks(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS extraction_experiment_predictions (
+    id CHAR(36) PRIMARY KEY,
+    run_id CHAR(36) NOT NULL,
+    document_id CHAR(36) NOT NULL,
+    document_type ENUM('EOB','MEDICAL_BILL','CLAIM_DENIAL') NOT NULL,
+    field_name VARCHAR(128) NOT NULL,
+    tier ENUM('CORE','EXTENDED','RARE') NOT NULL,
+    actual_state ENUM('PRESENT','ABSENT') NOT NULL,
+    predicted_state ENUM('PRESENT','ABSENT') NOT NULL,
+    actual_raw_value TEXT NULL,
+    actual_normalized_value TEXT NULL,
+    predicted_raw_value TEXT NULL,
+    predicted_normalized_value TEXT NULL,
+    page_number INT UNSIGNED NULL,
+    evidence_text TEXT NULL,
+    presence_correct BOOLEAN NOT NULL,
+    value_correct BOOLEAN NOT NULL,
+    field_correct BOOLEAN NOT NULL,
+    confidence DECIMAL(8,7) NULL,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uq_extraction_prediction_field (run_id, document_id, field_name),
+    INDEX idx_extraction_prediction_document (run_id, document_id),
+    INDEX idx_extraction_prediction_field (run_id, document_type, field_name),
+    CONSTRAINT fk_extraction_prediction_run FOREIGN KEY (run_id) REFERENCES extraction_experiment_runs(id) ON DELETE CASCADE,
+    CONSTRAINT fk_extraction_prediction_document FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE RESTRICT
+);

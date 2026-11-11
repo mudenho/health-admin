@@ -259,3 +259,63 @@ func (c *Client) RunMultimodalZeroShot(ctx context.Context, in MultimodalClassif
 	}
 	return &out, nil
 }
+
+type TextExtractionPage struct {
+	PageNumber int    `json:"page_number"`
+	Text       string `json:"text"`
+}
+
+type TextExtractionSample struct {
+	DocumentID   string               `json:"document_id"`
+	DocumentType string               `json:"document_type"`
+	Pages        []TextExtractionPage `json:"pages"`
+	Fields       []string             `json:"fields"`
+}
+
+type TextExtractionRequest struct {
+	EvalSamples   []TextExtractionSample `json:"eval_samples"`
+	Configuration map[string]any         `json:"configuration"`
+}
+
+type TextExtractionPrediction struct {
+	DocumentID      string   `json:"document_id"`
+	DocumentType    string   `json:"document_type"`
+	FieldName       string   `json:"field_name"`
+	PredictedState  string   `json:"predicted_state"`
+	RawValue        string   `json:"raw_value"`
+	NormalizedValue string   `json:"normalized_value"`
+	PageNumber      *int     `json:"page_number"`
+	EvidenceText    string   `json:"evidence_text"`
+	Confidence      *float64 `json:"confidence"`
+}
+
+type TextExtractionResponse struct {
+	Pipeline    map[string]any             `json:"pipeline"`
+	Predictions []TextExtractionPrediction `json:"predictions"`
+}
+
+func (c *Client) RunTextExtractionBaseline(ctx context.Context, in TextExtractionRequest) (*TextExtractionResponse, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/extract/text-baseline", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
+		return nil, fmt.Errorf("intelligence text extraction baseline returned %s: %s", resp.Status, string(b))
+	}
+	var out TextExtractionResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

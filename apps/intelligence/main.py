@@ -426,3 +426,37 @@ def classify_multimodal_zero_shot(request: MultimodalClassificationRequest):
         ) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+# EXP-004: deterministic text-only structured extraction baseline.
+from text_extraction_baseline import ExtractionPage, ExtractionSample, run_text_extraction_baseline
+
+
+class TextExtractionPageInput(BaseModel):
+    page_number: int
+    text: str
+
+
+class TextExtractionSampleInput(BaseModel):
+    document_id: str
+    document_type: str
+    pages: list[TextExtractionPageInput] = Field(min_length=1)
+    fields: list[str] = Field(min_length=1)
+
+
+class TextExtractionBaselineRequest(BaseModel):
+    eval_samples: list[TextExtractionSampleInput] = Field(min_length=1)
+    configuration: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/v1/extract/text-baseline")
+def extract_text_baseline(request: TextExtractionBaselineRequest):
+    samples = [
+        ExtractionSample(
+            document_id=s.document_id,
+            document_type=s.document_type,
+            pages=[ExtractionPage(page_number=p.page_number, text=p.text) for p in s.pages],
+            fields=s.fields,
+        )
+        for s in request.eval_samples
+    ]
+    return run_text_extraction_baseline(samples, request.configuration)

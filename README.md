@@ -206,3 +206,6 @@ The Research page now derives an extraction benchmark audit from the existing re
 ## Frozen extraction benchmark
 
 The Research page can freeze the audited field-level corpus as `health-admin-extraction-v1`. The immutable snapshot distinguishes PRESENT, ABSENT, and manually verified TEMPLATE_PLACEHOLDER rows and is intended as the fixed evaluation source for EXP-004 and later extraction experiments. See `docs/research/EXTRACTION_BENCHMARK_FREEZE.md`.
+
+## EXP-004 text-only structured extraction baseline
+After `health-admin-extraction-v1` is frozen, register EXP-004 from Research. The baseline uses parsed text only (no layout/images/LLM), evaluates frozen CORE fields on VALIDATION, and preserves TEST for final method selection.
