@@ -214,3 +214,6 @@ After `health-admin-extraction-v1` is frozen, register EXP-004 from Research. Th
 - Adds a deterministic spatial extraction baseline using frozen CORE fields from health-admin-extraction-v1.
 - Validation-only; TEST remains locked.
 - See docs/research/EXP_005_LAYOUT_EXTRACTION_BASELINE.md.
+
+### EXP-006 multimodal structured extraction
+The Research page can register and run `EXP-006 Multimodal Structured Extraction` against frozen `health-admin-extraction-v1`. It uses Gemini 3.5 Flash-Lite on original PDFs, runs asynchronously with persisted per-document jobs, and evaluates only VALIDATION until a final extraction method is selected.

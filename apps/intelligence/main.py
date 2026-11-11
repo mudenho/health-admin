@@ -501,3 +501,53 @@ def extract_layout_baseline(request: LayoutExtractionBaselineRequest):
         for s in request.eval_samples
     ]
     return run_layout_extraction_baseline(samples, request.configuration)
+
+# EXP-006: zero-shot multimodal structured extraction.
+from multimodal_extraction import MultimodalExtractionSample, run_multimodal_extraction
+
+
+class MultimodalExtractionSampleInput(BaseModel):
+    document_id: str
+    filename: str
+    document_type: str
+    fields: list[str] = Field(min_length=1)
+    pdf_base64: str
+    gemini_file_name: str = ""
+    gemini_file_uri: str = ""
+    gemini_file_expires_at: str = ""
+
+
+class MultimodalExtractionRequest(BaseModel):
+    eval_samples: list[MultimodalExtractionSampleInput] = Field(min_length=1)
+    configuration: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/v1/extract/multimodal-zero-shot")
+def extract_multimodal_zero_shot(request: MultimodalExtractionRequest):
+    import base64
+    try:
+        samples = [MultimodalExtractionSample(
+            document_id=s.document_id,
+            filename=s.filename,
+            document_type=s.document_type,
+            fields=s.fields,
+            pdf_bytes=base64.b64decode(s.pdf_base64, validate=True),
+            gemini_file_name=s.gemini_file_name,
+            gemini_file_uri=s.gemini_file_uri,
+            gemini_file_expires_at=s.gemini_file_expires_at,
+        ) for s in request.eval_samples]
+        return run_multimodal_extraction(samples, request.configuration)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GeminiQuotaError as exc:
+        raise HTTPException(status_code=429, detail={
+            "code": "GEMINI_QUOTA_EXHAUSTED", "message": str(exc),
+            "retry_after_seconds": exc.retry_after_seconds, "gemini_file": exc.file_info,
+        }) from exc
+    except GeminiTransientError as exc:
+        raise HTTPException(status_code=503, detail={
+            "code": "GEMINI_TEMPORARILY_UNAVAILABLE", "message": str(exc),
+            "retry_after_seconds": exc.retry_after_seconds, "gemini_file": exc.file_info,
+        }) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc

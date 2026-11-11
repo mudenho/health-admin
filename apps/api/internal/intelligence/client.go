@@ -369,3 +369,45 @@ func (c *Client) RunLayoutExtractionBaseline(ctx context.Context, in LayoutExtra
 	}
 	return &out, nil
 }
+
+type MultimodalExtractionSample struct {
+	DocumentID          string   `json:"document_id"`
+	Filename            string   `json:"filename"`
+	DocumentType        string   `json:"document_type"`
+	Fields              []string `json:"fields"`
+	PDFBase64           string   `json:"pdf_base64"`
+	GeminiFileName      string   `json:"gemini_file_name,omitempty"`
+	GeminiFileURI       string   `json:"gemini_file_uri,omitempty"`
+	GeminiFileExpiresAt string   `json:"gemini_file_expires_at,omitempty"`
+}
+
+type MultimodalExtractionRequest struct {
+	EvalSamples   []MultimodalExtractionSample `json:"eval_samples"`
+	Configuration map[string]any               `json:"configuration"`
+}
+
+func (c *Client) RunMultimodalExtraction(ctx context.Context, in MultimodalExtractionRequest) (*TextExtractionResponse, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/extract/multimodal-zero-shot", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: b}
+	}
+	var out TextExtractionResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
