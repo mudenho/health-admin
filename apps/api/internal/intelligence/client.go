@@ -319,3 +319,53 @@ func (c *Client) RunTextExtractionBaseline(ctx context.Context, in TextExtractio
 	}
 	return &out, nil
 }
+
+type LayoutExtractionElement struct {
+	PageNumber   int     `json:"page_number"`
+	Text         string  `json:"text"`
+	X1Normalized float64 `json:"x1_normalized"`
+	Y1Normalized float64 `json:"y1_normalized"`
+	X2Normalized float64 `json:"x2_normalized"`
+	Y2Normalized float64 `json:"y2_normalized"`
+	BlockNumber  *int    `json:"block_number"`
+	LineNumber   *int    `json:"line_number"`
+	WordNumber   *int    `json:"word_number"`
+}
+
+type LayoutExtractionSample struct {
+	DocumentID   string                    `json:"document_id"`
+	DocumentType string                    `json:"document_type"`
+	Elements     []LayoutExtractionElement `json:"elements"`
+	Fields       []string                  `json:"fields"`
+}
+
+type LayoutExtractionRequest struct {
+	EvalSamples   []LayoutExtractionSample `json:"eval_samples"`
+	Configuration map[string]any           `json:"configuration"`
+}
+
+func (c *Client) RunLayoutExtractionBaseline(ctx context.Context, in LayoutExtractionRequest) (*TextExtractionResponse, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/extract/layout-baseline", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
+		return nil, fmt.Errorf("intelligence layout extraction baseline returned %s: %s", resp.Status, string(b))
+	}
+	var out TextExtractionResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

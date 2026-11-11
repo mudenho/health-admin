@@ -209,3 +209,8 @@ The Research page can freeze the audited field-level corpus as `health-admin-ext
 
 ## EXP-004 text-only structured extraction baseline
 After `health-admin-extraction-v1` is frozen, register EXP-004 from Research. The baseline uses parsed text only (no layout/images/LLM), evaluates frozen CORE fields on VALIDATION, and preserves TEST for final method selection.
+
+## EXP-005 Layout-Aware Structured Extraction
+- Adds a deterministic spatial extraction baseline using frozen CORE fields from health-admin-extraction-v1.
+- Validation-only; TEST remains locked.
+- See docs/research/EXP_005_LAYOUT_EXTRACTION_BASELINE.md.

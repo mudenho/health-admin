@@ -460,3 +460,44 @@ def extract_text_baseline(request: TextExtractionBaselineRequest):
         for s in request.eval_samples
     ]
     return run_text_extraction_baseline(samples, request.configuration)
+
+# EXP-005: deterministic layout-aware structured extraction baseline.
+from layout_extraction_baseline import LayoutExtractionElement, LayoutExtractionSample, run_layout_extraction_baseline
+
+
+class LayoutExtractionElementInput(BaseModel):
+    page_number: int
+    text: str
+    x1_normalized: float
+    y1_normalized: float
+    x2_normalized: float
+    y2_normalized: float
+    block_number: int | None = None
+    line_number: int | None = None
+    word_number: int | None = None
+
+
+class LayoutExtractionSampleInput(BaseModel):
+    document_id: str
+    document_type: str
+    elements: list[LayoutExtractionElementInput] = Field(min_length=1)
+    fields: list[str] = Field(min_length=1)
+
+
+class LayoutExtractionBaselineRequest(BaseModel):
+    eval_samples: list[LayoutExtractionSampleInput] = Field(min_length=1)
+    configuration: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/v1/extract/layout-baseline")
+def extract_layout_baseline(request: LayoutExtractionBaselineRequest):
+    samples = [
+        LayoutExtractionSample(
+            document_id=s.document_id,
+            document_type=s.document_type,
+            elements=[LayoutExtractionElement(**e.model_dump()) for e in s.elements],
+            fields=s.fields,
+        )
+        for s in request.eval_samples
+    ]
+    return run_layout_extraction_baseline(samples, request.configuration)
