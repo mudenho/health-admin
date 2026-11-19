@@ -34,6 +34,8 @@ func New(db *sql.DB, store *storage.Store, intel *intelligence.Client, cfg confi
 	go s.resumeMultimodalExtractionExperiments()
 	go s.resumeExtractionFinalTests()
 	go s.runMultimodalExtractionScheduler()
+	go s.resumeReconciliationE2ERuns()
+	go s.runReconciliationE2EScheduler()
 	return s
 }
 
@@ -122,6 +124,12 @@ func (s *Server) Router() *gin.Engine {
 	v1.GET("/reconciliation-benchmarks", s.listReconciliationBenchmarks)
 	v1.GET("/reconciliation-benchmarks/:id", s.getReconciliationBenchmark)
 	v1.POST("/reconciliation-benchmarks/:id/run", s.runReconciliationBenchmark)
+	v1.GET("/reconciliation-e2e-benchmarks", s.listReconciliationE2EBenchmarks)
+	v1.GET("/reconciliation-e2e-benchmarks/:id", s.getReconciliationE2EBenchmark)
+	v1.GET("/reconciliation-e2e-benchmarks/:id/documents/:document_key/file", s.getReconciliationE2EFixturePDF)
+	v1.POST("/reconciliation-e2e-benchmarks/:id/run", s.runReconciliationE2EBenchmark)
+	v1.GET("/reconciliation-e2e-runs/:id/progress", s.getReconciliationE2EProgress)
+	v1.GET("/reconciliation-e2e-runs/:id/results", s.getReconciliationE2EResults)
 	return r
 }
 

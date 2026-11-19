@@ -56,7 +56,7 @@ export default function ReconciliationBenchmarkPage(){
  const scenarioCount=useMemo(()=>new Set((detail?.cases||[]).map(c=>c.scenario_key)).size,[detail])
  const run=detail?.latest_run
  return <main className="shell">
-  <div className="top"><div><div className="eyebrow">Health Admin · Reconciliation research</div><h1 className="title">Canonical Pairing Benchmark</h1><div className="muted"><a className="link" href="/reconciliation">Reconciliation</a> · <a className="link" href="/research">Research</a> · <a className="link" href="/">Documents</a></div></div></div>
+  <div className="top"><div><div className="eyebrow">Health Admin · Reconciliation research</div><h1 className="title">Canonical Pairing Benchmark</h1><div className="muted"><a className="link" href="/reconciliation">Reconciliation</a> · <a className="link" href="/reconciliation/end-to-end">End-to-end v2</a> · <a className="link" href="/research">Research</a> · <a className="link" href="/">Documents</a></div></div></div>
   <div className="warning"><b>Benchmark scope:</b> this v1 benchmark uses controlled synthetic structured records to isolate episode-pairing and reconciliation rules from upstream extraction error. It is not evidence of end-to-end production accuracy.</div>
   {error&&<div className="warning" style={{marginTop:16}}>{error}</div>}
 

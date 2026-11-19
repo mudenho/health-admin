@@ -82,7 +82,7 @@ export default function ReconciliationPage(){
   }catch{setError('Could not reach the API while loading the reconciliation.')}
  }
  return <main className="shell">
-  <div className="top"><div><div className="eyebrow">Health Admin · Reconciliation</div><h1 className="title">EOB ↔ Medical Bill</h1><div className="muted"><a className="link" href="/">Documents</a> · <a className="link" href="/research">Research</a> · <a className="link" href="/reconciliation/benchmark">Pairing benchmark</a></div></div></div>
+  <div className="top"><div><div className="eyebrow">Health Admin · Reconciliation</div><h1 className="title">EOB ↔ Medical Bill</h1><div className="muted"><a className="link" href="/">Documents</a> · <a className="link" href="/research">Research</a> · <a className="link" href="/reconciliation/benchmark">Pairing benchmark</a> · <a className="link" href="/reconciliation/end-to-end">End-to-end benchmark</a></div></div></div>
   <div className="warning"><b>Administrative consistency only.</b> This prototype compares document evidence; it does not make coverage, legal, or payment determinations.</div>
   <section className="card">
    <div className="sectionRow"><div><div className="eyebrow">Episode association</div><h2>Candidate medical bills</h2><p className="muted">Bills are ranked automatically for the selected EOB using provider similarity, service-date proximity, patient/member identity where available, and billed/charge amounts. Missing evidence reduces coverage instead of counting as a mismatch.</p></div><div className="status">{pairBusy?'Ranking…':`${pairCandidates.length} candidate${pairCandidates.length===1?'':'s'}`}</div></div>

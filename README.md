@@ -224,3 +224,8 @@ The reconciliation workspace now ranks medical bills for a selected EOB before f
 ## Reconciliation research phase
 
 The reconciliation layer now uses `health-admin-reconciliation-schema-v1` to canonicalize heterogeneous EOB/bill field names before episode pairing. A frozen synthetic benchmark, `health-admin-reconciliation-v1`, is available at `/reconciliation/benchmark` to evaluate pairing and administrative-consistency rules independently of extraction error. See `docs/architecture/CANONICAL_RECONCILIATION_SCHEMA_AND_BENCHMARK_V1.md`.
+
+## Reconciliation research benchmarks
+
+- `/reconciliation/benchmark` - frozen v1 canonical-logic benchmark using controlled structured fields.
+- `/reconciliation/end-to-end` - frozen v2 paired-PDF benchmark covering ingestion, Gemini classification, EXP-006B extraction, canonical mapping, episode ranking, and reconciliation.

@@ -121,6 +121,7 @@ type TextBaselinePrediction struct {
 	PredictedClass string  `json:"predicted_class"`
 	Confidence     float64 `json:"confidence"`
 	Correct        bool    `json:"correct"`
+	Reason         string  `json:"reason"`
 }
 
 type TextBaselineEvaluation struct {
