@@ -113,10 +113,15 @@ func (s *Server) Router() *gin.Engine {
 	v1.GET("/experiments/:id/classification-results", s.getClassificationExperimentResults)
 	v1.POST("/extraction-results", s.createExtractionResults)
 	v1.GET("/extraction-results", s.listExtractionResults)
+	v1.GET("/reconciliation/schema", s.getReconciliationCanonicalSchema)
 	v1.GET("/reconciliation/candidates", s.listReconciliationCandidates)
+	v1.GET("/reconciliation/pair-candidates", s.rankReconciliationCandidates)
 	v1.POST("/reconciliations", s.createReconciliation)
 	v1.GET("/reconciliations", s.listReconciliations)
 	v1.GET("/reconciliations/:id", s.getReconciliation)
+	v1.GET("/reconciliation-benchmarks", s.listReconciliationBenchmarks)
+	v1.GET("/reconciliation-benchmarks/:id", s.getReconciliationBenchmark)
+	v1.POST("/reconciliation-benchmarks/:id/run", s.runReconciliationBenchmark)
 	return r
 }
 

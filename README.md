@@ -217,3 +217,10 @@ After `health-admin-extraction-v1` is frozen, register EXP-004 from Research. Th
 
 ### EXP-006 multimodal structured extraction
 The Research page can register and run `EXP-006 Multimodal Structured Extraction` against frozen `health-admin-extraction-v1`. It uses Gemini 3.5 Flash-Lite on original PDFs, runs asynchronously with persisted per-document jobs, and evaluates only VALIDATION until a final extraction method is selected.
+
+## Episode candidate ranking
+The reconciliation workspace now ranks medical bills for a selected EOB before financial reconciliation. Ranking uses provider, service-date, patient/member identity, and billed-amount evidence and reports both an episode score and evidence coverage. See `docs/architecture/EOB_BILL_EPISODE_PAIRING_V1.md`.
+
+## Reconciliation research phase
+
+The reconciliation layer now uses `health-admin-reconciliation-schema-v1` to canonicalize heterogeneous EOB/bill field names before episode pairing. A frozen synthetic benchmark, `health-admin-reconciliation-v1`, is available at `/reconciliation/benchmark` to evaluate pairing and administrative-consistency rules independently of extraction error. See `docs/architecture/CANONICAL_RECONCILIATION_SCHEMA_AND_BENCHMARK_V1.md`.

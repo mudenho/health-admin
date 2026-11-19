@@ -47,6 +47,27 @@ type reconciliationComparison struct {
 	Rationale    string   `json:"rationale"`
 }
 
+type episodeCandidateComponent struct {
+	Key        string  `json:"key"`
+	Label      string  `json:"label"`
+	Weight     float64 `json:"weight"`
+	Observed   bool    `json:"observed"`
+	Similarity float64 `json:"similarity,omitempty"`
+	EOBValue   string  `json:"eob_value,omitempty"`
+	BillValue  string  `json:"bill_value,omitempty"`
+	Rationale  string  `json:"rationale"`
+}
+
+type episodeCandidate struct {
+	EOBDocumentID  string                      `json:"eob_document_id"`
+	BillDocumentID string                      `json:"bill_document_id"`
+	BillFilename   string                      `json:"bill_filename"`
+	Score          float64                     `json:"score"`
+	Coverage       float64                     `json:"coverage"`
+	PairStatus     string                      `json:"pair_status"`
+	Components     []episodeCandidateComponent `json:"components"`
+}
+
 type reconciliationInput struct {
 	EOBDocumentID          string `json:"eob_document_id" binding:"required"`
 	BillDocumentID         string `json:"bill_document_id" binding:"required"`
@@ -90,6 +111,263 @@ func (s *Server) listReconciliationCandidates(c *gin.Context) {
 	c.JSON(200, gin.H{"documents": out})
 }
 
+func (s *Server) rankReconciliationCandidates(c *gin.Context) {
+	eobID := strings.TrimSpace(c.Query("eob_document_id"))
+	if eobID == "" {
+		c.JSON(400, gin.H{"error": "eob_document_id is required"})
+		return
+	}
+	sourceMode := strings.ToUpper(strings.TrimSpace(c.DefaultQuery("source_mode", "GROUND_TRUTH")))
+	if sourceMode != "GROUND_TRUTH" && sourceMode != "MODEL_OUTPUT" {
+		c.JSON(400, gin.H{"error": "source_mode must be GROUND_TRUTH or MODEL_OUTPUT"})
+		return
+	}
+	experimentID := strings.TrimSpace(c.Query("extraction_experiment_id"))
+	eob, err := s.loadReconciliationDocument(c, eobID, "EOB", sourceMode, experimentID)
+	if err != nil {
+		c.JSON(400, gin.H{"error": "failed to load EOB for candidate ranking", "detail": err.Error()})
+		return
+	}
+
+	rows, err := s.db.QueryContext(c, `
+        SELECT d.id,d.original_filename
+        FROM documents d
+        JOIN document_ground_truth gt ON gt.document_id=d.id
+        WHERE gt.document_type='MEDICAL_BILL'
+          AND gt.review_status IN ('REVIEWED','APPROVED')
+        ORDER BY d.original_filename`)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to load bill candidates", "detail": err.Error()})
+		return
+	}
+	type billRef struct{ ID, Filename string }
+	bills := []billRef{}
+	for rows.Next() {
+		var b billRef
+		if err := rows.Scan(&b.ID, &b.Filename); err != nil {
+			rows.Close()
+			c.JSON(500, gin.H{"error": "failed to read bill candidates", "detail": err.Error()})
+			return
+		}
+		bills = append(bills, b)
+	}
+	rows.Close()
+
+	ranked := []episodeCandidate{}
+	skipped := 0
+	for _, ref := range bills {
+		bill, err := s.loadReconciliationDocument(c, ref.ID, "MEDICAL_BILL", sourceMode, experimentID)
+		if err != nil {
+			if sourceMode == "MODEL_OUTPUT" {
+				skipped++
+				continue
+			}
+			c.JSON(500, gin.H{"error": "failed to load bill for candidate ranking", "detail": err.Error(), "document_id": ref.ID})
+			return
+		}
+		candidate := scoreEpisodeCandidate(eob, bill)
+		ranked = append(ranked, candidate)
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		return episodeCandidateLess(ranked[i], ranked[j])
+	})
+	c.JSON(200, gin.H{
+		"eob":                          gin.H{"id": eob.ID, "filename": eob.Filename},
+		"source_mode":                  sourceMode,
+		"candidates":                   ranked,
+		"skipped_without_model_output": skipped,
+		"scoring_version":              "episode_pairing_v1",
+	})
+}
+
+func scoreEpisodeCandidate(eob, bill reconciliationDocument) episodeCandidate {
+	components := []episodeCandidateComponent{
+		scoreTextComponent("provider", "Provider", 30, eob, bill, []string{"provider_name"}, []string{"provider_name"}),
+		scoreDateComponent("service_date", "Service date", 30, eob, bill, []string{"service_date"}, []string{"service_date"}),
+		scoreIdentityComponent(eob, bill),
+		scoreMoneyComponent("billed_amount", "Billed amount / total charges", 20, eob, bill, []string{"billed_amount"}, []string{"billed_amount"}),
+	}
+	totalWeight := 0.0
+	earned := 0.0
+	hardConflicts := 0
+	for _, comp := range components {
+		if !comp.Observed {
+			continue
+		}
+		totalWeight += comp.Weight
+		earned += comp.Weight * comp.Similarity
+		if (comp.Key == "service_date" || comp.Key == "patient_identity") && comp.Similarity < 0.2 {
+			hardConflicts++
+		}
+	}
+	score := 0.0
+	if totalWeight > 0 {
+		score = math.Round((earned/totalWeight)*1000) / 10
+	}
+	coverage := math.Round((totalWeight/100.0)*1000) / 10
+	pairStatus := "INSUFFICIENT_INFORMATION"
+	if coverage >= 40 {
+		if score >= 80 && hardConflicts == 0 {
+			pairStatus = "LIKELY_SAME_EPISODE"
+		} else if score >= 55 && hardConflicts <= 1 {
+			pairStatus = "POSSIBLE_MATCH"
+		} else {
+			pairStatus = "UNLIKELY_MATCH"
+		}
+	}
+	return episodeCandidate{EOBDocumentID: eob.ID, BillDocumentID: bill.ID, BillFilename: bill.Filename, Score: score, Coverage: coverage, PairStatus: pairStatus, Components: components}
+}
+
+func scoreTextComponent(key, label string, weight float64, eob, bill reconciliationDocument, eobNames, billNames []string) episodeCandidateComponent {
+	ef, eok := firstField(eob, eobNames)
+	bf, bok := firstField(bill, billNames)
+	comp := episodeCandidateComponent{Key: key, Label: label, Weight: weight, Observed: eok && bok}
+	if eok {
+		comp.EOBValue = ef.Value
+	}
+	if bok {
+		comp.BillValue = bf.Value
+	}
+	if !comp.Observed {
+		comp.Rationale = "Comparable values are not available on both documents."
+		return comp
+	}
+	sim := tokenSimilarity(ef.Value, bf.Value)
+	comp.Similarity = math.Round(sim*1000) / 1000
+	comp.Rationale = fmt.Sprintf("Token similarity %.0f%%.", sim*100)
+	return comp
+}
+
+func scoreDateComponent(key, label string, weight float64, eob, bill reconciliationDocument, eobNames, billNames []string) episodeCandidateComponent {
+	ef, eok := firstField(eob, eobNames)
+	bf, bok := firstField(bill, billNames)
+	comp := episodeCandidateComponent{Key: key, Label: label, Weight: weight, Observed: eok && bok}
+	if eok {
+		comp.EOBValue = ef.Value
+	}
+	if bok {
+		comp.BillValue = bf.Value
+	}
+	if !comp.Observed {
+		comp.Rationale = "Service dates are not available on both documents."
+		return comp
+	}
+	ed, eerr := parseDateValue(ef.Value)
+	bd, berr := parseDateValue(bf.Value)
+	if eerr != nil || berr != nil {
+		comp.Observed = false
+		comp.Rationale = "At least one service date could not be normalized safely."
+		return comp
+	}
+	days := math.Abs(ed.Sub(bd).Hours() / 24)
+	switch {
+	case days == 0:
+		comp.Similarity = 1.0
+	case days <= 1:
+		comp.Similarity = 0.9
+	case days <= 3:
+		comp.Similarity = 0.7
+	case days <= 7:
+		comp.Similarity = 0.4
+	default:
+		comp.Similarity = 0.0
+	}
+	comp.Rationale = fmt.Sprintf("Service dates are %.0f day(s) apart.", days)
+	return comp
+}
+
+func scoreIdentityComponent(eob, bill reconciliationDocument) episodeCandidateComponent {
+	comp := episodeCandidateComponent{Key: "patient_identity", Label: "Patient / member identity", Weight: 20}
+	pairs := []struct{ ENames, BNames []string }{
+		{[]string{"member_id"}, []string{"member_id"}},
+		{[]string{"patient_name"}, []string{"patient_name"}},
+	}
+	best := -1.0
+	for _, p := range pairs {
+		ef, eok := firstField(eob, p.ENames)
+		bf, bok := firstField(bill, p.BNames)
+		if !eok || !bok {
+			continue
+		}
+		var sim float64
+		if strings.Contains(strings.Join(p.ENames, ","), "_id") || strings.Contains(strings.Join(p.ENames, ","), "number") {
+			if normalizeIdentifier(ef.Value) == normalizeIdentifier(bf.Value) {
+				sim = 1
+			} else {
+				sim = 0
+			}
+		} else {
+			sim = tokenSimilarity(ef.Value, bf.Value)
+		}
+		if sim > best {
+			best = sim
+			comp.EOBValue = ef.Value
+			comp.BillValue = bf.Value
+		}
+	}
+	if best < 0 {
+		comp.Rationale = "No comparable patient/member identifier is available on both documents."
+		return comp
+	}
+	comp.Observed = true
+	comp.Similarity = math.Round(best*1000) / 1000
+	comp.Rationale = fmt.Sprintf("Best available patient/member identity similarity %.0f%%.", best*100)
+	return comp
+}
+
+func scoreMoneyComponent(key, label string, weight float64, eob, bill reconciliationDocument, eobNames, billNames []string) episodeCandidateComponent {
+	ef, eok := firstField(eob, eobNames)
+	bf, bok := firstField(bill, billNames)
+	comp := episodeCandidateComponent{Key: key, Label: label, Weight: weight, Observed: eok && bok}
+	if eok {
+		comp.EOBValue = ef.Value
+	}
+	if bok {
+		comp.BillValue = bf.Value
+	}
+	if !comp.Observed {
+		comp.Rationale = "Comparable billed/charge amounts are not available on both documents."
+		return comp
+	}
+	ev, eerr := parseMoney(ef.Value)
+	bv, berr := parseMoney(bf.Value)
+	if eerr != nil || berr != nil {
+		comp.Observed = false
+		comp.Rationale = "At least one billed/charge amount could not be normalized safely."
+		return comp
+	}
+	diff := math.Abs(ev - bv)
+	denom := math.Max(math.Abs(ev), math.Abs(bv))
+	ratio := 0.0
+	if denom > 0 {
+		ratio = diff / denom
+	}
+	switch {
+	case diff <= 0.01:
+		comp.Similarity = 1.0
+	case ratio <= 0.02:
+		comp.Similarity = 0.9
+	case ratio <= 0.05:
+		comp.Similarity = 0.7
+	case ratio <= 0.15:
+		comp.Similarity = 0.4
+	default:
+		comp.Similarity = 0.0
+	}
+	comp.Rationale = fmt.Sprintf("Amounts differ by $%.2f (%.1f%% of the larger value).", diff, ratio*100)
+	return comp
+}
+
+func normalizeIdentifier(v string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(v)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func (s *Server) createReconciliation(c *gin.Context) {
 	var in reconciliationInput
 	if err := c.ShouldBindJSON(&in); err != nil {
@@ -117,8 +395,9 @@ func (s *Server) createReconciliation(c *gin.Context) {
 		return
 	}
 
+	candidate := scoreEpisodeCandidate(eob, bill)
 	comparisons := buildEOBBillComparisons(eob, bill)
-	pairStatus := determinePairStatus(comparisons)
+	pairStatus := candidate.PairStatus
 	overallStatus, summary := determineReconciliationOutcome(pairStatus, comparisons)
 
 	tx, err := s.db.BeginTx(c, nil)
@@ -132,7 +411,7 @@ func (s *Server) createReconciliation(c *gin.Context) {
 	if strings.TrimSpace(in.ExtractionExperimentID) != "" {
 		experiment = in.ExtractionExperimentID
 	}
-	if _, err := tx.ExecContext(c, `INSERT INTO reconciliation_runs (id,eob_document_id,bill_document_id,source_mode,extraction_experiment_id,pair_status,overall_status,summary) VALUES (?,?,?,?,?,?,?,?)`, runID, eob.ID, bill.ID, in.SourceMode, experiment, pairStatus, overallStatus, summary); err != nil {
+	if _, err := tx.ExecContext(c, `INSERT INTO reconciliation_runs (id,eob_document_id,bill_document_id,source_mode,extraction_experiment_id,pair_status,episode_score,evidence_coverage,pairing_version,overall_status,summary) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, runID, eob.ID, bill.ID, in.SourceMode, experiment, pairStatus, candidate.Score, candidate.Coverage, episodePairingVersion, overallStatus, summary); err != nil {
 		c.JSON(500, gin.H{"error": "failed to persist reconciliation", "detail": err.Error()})
 		return
 	}
@@ -150,11 +429,11 @@ func (s *Server) createReconciliation(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "failed to commit reconciliation", "detail": err.Error()})
 		return
 	}
-	c.JSON(201, gin.H{"id": runID, "pair_status": pairStatus, "overall_status": overallStatus, "summary": summary, "eob": gin.H{"id": eob.ID, "filename": eob.Filename}, "medical_bill": gin.H{"id": bill.ID, "filename": bill.Filename}, "source_mode": in.SourceMode, "comparisons": comparisons})
+	c.JSON(201, gin.H{"id": runID, "pair_status": pairStatus, "episode_score": candidate.Score, "evidence_coverage": candidate.Coverage, "pairing_version": episodePairingVersion, "overall_status": overallStatus, "summary": summary, "eob": gin.H{"id": eob.ID, "filename": eob.Filename}, "medical_bill": gin.H{"id": bill.ID, "filename": bill.Filename}, "source_mode": in.SourceMode, "comparisons": comparisons})
 }
 
 func (s *Server) listReconciliations(c *gin.Context) {
-	rows, err := s.db.QueryContext(c, `SELECT r.id,r.source_mode,r.pair_status,r.overall_status,r.summary,r.created_at,e.original_filename,b.original_filename FROM reconciliation_runs r JOIN documents e ON e.id=r.eob_document_id JOIN documents b ON b.id=r.bill_document_id ORDER BY r.created_at DESC LIMIT 50`)
+	rows, err := s.db.QueryContext(c, `SELECT r.id,r.source_mode,r.pair_status,r.episode_score,r.evidence_coverage,r.pairing_version,r.overall_status,r.summary,r.created_at,e.original_filename,b.original_filename FROM reconciliation_runs r JOIN documents e ON e.id=r.eob_document_id JOIN documents b ON b.id=r.bill_document_id ORDER BY r.created_at DESC LIMIT 50`)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "failed to list reconciliations", "detail": err.Error()})
 		return
@@ -163,12 +442,24 @@ func (s *Server) listReconciliations(c *gin.Context) {
 	out := []gin.H{}
 	for rows.Next() {
 		var id, source, pair, overall, summary, eobName, billName string
+		var score, coverage sql.NullFloat64
+		var pairingVersion sql.NullString
 		var created time.Time
-		if err := rows.Scan(&id, &source, &pair, &overall, &summary, &created, &eobName, &billName); err != nil {
+		if err := rows.Scan(&id, &source, &pair, &score, &coverage, &pairingVersion, &overall, &summary, &created, &eobName, &billName); err != nil {
 			c.JSON(500, gin.H{"error": "failed to read reconciliations", "detail": err.Error()})
 			return
 		}
-		out = append(out, gin.H{"id": id, "source_mode": source, "pair_status": pair, "overall_status": overall, "summary": summary, "created_at": created, "eob_filename": eobName, "bill_filename": billName})
+		item := gin.H{"id": id, "source_mode": source, "pair_status": pair, "overall_status": overall, "summary": summary, "created_at": created, "eob_filename": eobName, "bill_filename": billName}
+		if score.Valid {
+			item["episode_score"] = score.Float64
+		}
+		if coverage.Valid {
+			item["evidence_coverage"] = coverage.Float64
+		}
+		if pairingVersion.Valid {
+			item["pairing_version"] = pairingVersion.String
+		}
+		out = append(out, item)
 	}
 	c.JSON(200, gin.H{"reconciliations": out})
 }
@@ -176,9 +467,10 @@ func (s *Server) listReconciliations(c *gin.Context) {
 func (s *Server) getReconciliation(c *gin.Context) {
 	id := c.Param("id")
 	var source, pair, overall, summary, eobID, billID, eobName, billName string
-	var experiment sql.NullString
+	var experiment, pairingVersion sql.NullString
+	var score, coverage sql.NullFloat64
 	var created time.Time
-	err := s.db.QueryRowContext(c, `SELECT r.source_mode,r.pair_status,r.overall_status,r.summary,r.eob_document_id,r.bill_document_id,r.extraction_experiment_id,r.created_at,e.original_filename,b.original_filename FROM reconciliation_runs r JOIN documents e ON e.id=r.eob_document_id JOIN documents b ON b.id=r.bill_document_id WHERE r.id=?`, id).Scan(&source, &pair, &overall, &summary, &eobID, &billID, &experiment, &created, &eobName, &billName)
+	err := s.db.QueryRowContext(c, `SELECT r.source_mode,r.pair_status,r.episode_score,r.evidence_coverage,r.pairing_version,r.overall_status,r.summary,r.eob_document_id,r.bill_document_id,r.extraction_experiment_id,r.created_at,e.original_filename,b.original_filename FROM reconciliation_runs r JOIN documents e ON e.id=r.eob_document_id JOIN documents b ON b.id=r.bill_document_id WHERE r.id=?`, id).Scan(&source, &pair, &score, &coverage, &pairingVersion, &overall, &summary, &eobID, &billID, &experiment, &created, &eobName, &billName)
 	if err == sql.ErrNoRows {
 		c.JSON(404, gin.H{"error": "reconciliation not found"})
 		return
@@ -208,6 +500,15 @@ func (s *Server) getReconciliation(c *gin.Context) {
 		comparisons = append(comparisons, cmp)
 	}
 	out := gin.H{"id": id, "source_mode": source, "pair_status": pair, "overall_status": overall, "summary": summary, "created_at": created, "eob": gin.H{"id": eobID, "filename": eobName}, "medical_bill": gin.H{"id": billID, "filename": billName}, "comparisons": comparisons}
+	if score.Valid {
+		out["episode_score"] = score.Float64
+	}
+	if coverage.Valid {
+		out["evidence_coverage"] = coverage.Float64
+	}
+	if pairingVersion.Valid {
+		out["pairing_version"] = pairingVersion.String
+	}
 	if experiment.Valid {
 		out["extraction_experiment_id"] = experiment.String
 	}
@@ -244,7 +545,7 @@ func (s *Server) loadReconciliationDocument(ctx *gin.Context, documentID, expect
 			}
 			doc.Fields[name] = reconciliationField{Name: name, Value: value, RawValue: raw, PageNumber: page, Evidence: raw}
 		}
-		return doc, nil
+		return applyCanonicalReconciliationFields(doc), nil
 	}
 
 	var runID string
@@ -279,16 +580,16 @@ func (s *Server) loadReconciliationDocument(ctx *gin.Context, documentID, expect
 		}
 		doc.Fields[name] = reconciliationField{Name: name, Value: value, RawValue: raw, PageNumber: page, Evidence: evidence}
 	}
-	return doc, nil
+	return applyCanonicalReconciliationFields(doc), nil
 }
 
 func buildEOBBillComparisons(eob, bill reconciliationDocument) []reconciliationComparison {
 	out := []reconciliationComparison{}
 	out = append(out, compareTextField("provider_name", "Provider", "IDENTITY", eob, bill, []string{"provider_name"}, []string{"provider_name"}))
 	out = append(out, compareDateField("service_date", "Service date", "SERVICE", eob, bill, []string{"service_date"}, []string{"service_date"}))
-	out = append(out, compareMoneyField("billed_amount", "Billed amount vs total charges", "FINANCIAL", eob, bill, []string{"amount_billed", "billed_amount"}, []string{"total_charges", "amount_billed", "charges"}))
-	out = append(out, compareMoneyField("insurance_payment", "Plan paid vs insurance payment", "FINANCIAL", eob, bill, []string{"plan_paid", "insurance_payment"}, []string{"insurance_payment", "insurance_payments", "plan_paid"}))
-	out = append(out, compareMoneyField("patient_balance", "Patient responsibility vs bill balance", "FINANCIAL", eob, bill, []string{"patient_responsibility", "patient_owes"}, []string{"balance_due", "amount_due", "patient_responsibility"}))
+	out = append(out, compareMoneyField("billed_amount", "Billed amount vs total charges", "FINANCIAL", eob, bill, []string{"billed_amount"}, []string{"billed_amount"}))
+	out = append(out, compareMoneyField("insurance_payment", "Plan paid vs insurance payment", "FINANCIAL", eob, bill, []string{"plan_paid"}, []string{"insurance_payment"}))
+	out = append(out, compareMoneyField("patient_balance", "Patient responsibility vs bill balance", "FINANCIAL", eob, bill, []string{"patient_responsibility"}, []string{"balance_due"}))
 	return out
 }
 
@@ -390,40 +691,6 @@ func baseComparison(key, label, category string, ef, bf reconciliationField, eok
 		cmp.BillEvidence = bf.Evidence
 	}
 	return cmp
-}
-
-func determinePairStatus(comparisons []reconciliationComparison) string {
-	strongMatches := 0
-	strongMismatches := 0
-	observed := 0
-	for _, key := range []string{"provider_name", "service_date", "billed_amount"} {
-		for _, cmp := range comparisons {
-			if cmp.Key != key {
-				continue
-			}
-			if cmp.Status == "MATCH" {
-				strongMatches++
-				observed++
-			}
-			if cmp.Status == "MISMATCH" {
-				strongMismatches++
-				observed++
-			}
-		}
-	}
-	if observed < 2 {
-		return "INSUFFICIENT_INFORMATION"
-	}
-	if strongMatches >= 2 && strongMismatches == 0 {
-		return "LIKELY_SAME_EPISODE"
-	}
-	if strongMatches >= 2 {
-		return "POSSIBLE_MATCH"
-	}
-	if strongMismatches >= 2 {
-		return "UNLIKELY_MATCH"
-	}
-	return "POSSIBLE_MATCH"
 }
 
 func determineReconciliationOutcome(pairStatus string, comparisons []reconciliationComparison) (string, string) {
