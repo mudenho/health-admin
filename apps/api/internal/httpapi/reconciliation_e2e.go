@@ -196,8 +196,8 @@ func (s *Server) getReconciliationE2EFixturePDF(c *gin.Context) {
 
 func (s *Server) runReconciliationE2EBenchmark(c *gin.Context) {
 	benchmarkID := c.Param("id")
-	var status string
-	if err := s.db.QueryRowContext(c, `SELECT status FROM reconciliation_e2e_benchmarks WHERE id=?`, benchmarkID).Scan(&status); err == sql.ErrNoRows {
+	var status, schemaVersion, pairingVersion, reconciliationVersion string
+	if err := s.db.QueryRowContext(c, `SELECT status,schema_version,pairing_version,reconciliation_version FROM reconciliation_e2e_benchmarks WHERE id=?`, benchmarkID).Scan(&status, &schemaVersion, &pairingVersion, &reconciliationVersion); err == sql.ErrNoRows {
 		c.JSON(404, gin.H{"error": "end-to-end reconciliation benchmark not found"})
 		return
 	} else if err != nil {
@@ -209,9 +209,14 @@ func (s *Server) runReconciliationE2EBenchmark(c *gin.Context) {
 		return
 	}
 
+	if schemaVersion != reconciliationSchemaVersion || pairingVersion != episodePairingVersion || reconciliationVersion != reconciliationRulesVersion {
+		c.JSON(409, gin.H{"error": "benchmark versions do not match the active reconciliation engine", "benchmark_schema": schemaVersion, "active_schema": reconciliationSchemaVersion, "benchmark_pairing": pairingVersion, "active_pairing": episodePairingVersion, "benchmark_reconciliation": reconciliationVersion, "active_reconciliation": reconciliationRulesVersion})
+		return
+	}
+
 	var completedID string
 	if err := s.db.QueryRowContext(c, `SELECT id FROM reconciliation_e2e_runs WHERE benchmark_id=? AND status='COMPLETED' ORDER BY created_at DESC LIMIT 1`, benchmarkID).Scan(&completedID); err == nil {
-		c.JSON(409, gin.H{"error": "this frozen v2 benchmark already has a completed immutable run", "run_id": completedID})
+		c.JSON(409, gin.H{"error": "this frozen benchmark already has a completed immutable run", "run_id": completedID})
 		return
 	}
 	var activeID, activeStatus string
@@ -239,6 +244,10 @@ func (s *Server) runReconciliationE2EBenchmark(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "failed to create end-to-end benchmark run", "detail": err.Error()})
 		return
 	}
+	if _, err = tx.ExecContext(c, `INSERT INTO reconciliation_e2e_run_provenance (run_id,evaluation_mode) VALUES (?,'FULL_PIPELINE')`, runID); err != nil {
+		c.JSON(500, gin.H{"error": "failed to record end-to-end run provenance", "detail": err.Error()})
+		return
+	}
 	for _, d := range docs {
 		if _, err = tx.ExecContext(c, `INSERT INTO reconciliation_e2e_document_jobs (id,run_id,document_id,status,stage) VALUES (?,?,?,'PENDING','INGESTION')`, uuid.NewString(), runID, d.ID); err != nil {
 			c.JSON(500, gin.H{"error": "failed to create document job", "detail": err.Error()})
@@ -251,6 +260,156 @@ func (s *Server) runReconciliationE2EBenchmark(c *gin.Context) {
 	}
 	go s.processReconciliationE2ERun(context.Background(), runID)
 	c.JSON(http.StatusAccepted, gin.H{"run_id": runID, "status": "QUEUED", "document_count": len(docs)})
+}
+
+func (s *Server) reuseReconciliationE2EUpstreamOutputs(c *gin.Context) {
+	benchmarkID := c.Param("id")
+	var name, status, model, classPrompt, extractionPrompt, schemaVersion, pairingVersion, reconciliationVersion string
+	if err := s.db.QueryRowContext(c, `SELECT name,status,model_name,classification_prompt_version,extraction_prompt_version,schema_version,pairing_version,reconciliation_version FROM reconciliation_e2e_benchmarks WHERE id=?`, benchmarkID).Scan(&name, &status, &model, &classPrompt, &extractionPrompt, &schemaVersion, &pairingVersion, &reconciliationVersion); err == sql.ErrNoRows {
+		c.JSON(404, gin.H{"error": "end-to-end reconciliation benchmark not found"})
+		return
+	} else if err != nil {
+		c.JSON(500, gin.H{"error": "failed to read target benchmark", "detail": err.Error()})
+		return
+	}
+	if status != "FROZEN" {
+		c.JSON(409, gin.H{"error": "end-to-end benchmark must be frozen before reuse evaluation"})
+		return
+	}
+	if reconciliationVersion != reconciliationRulesVersion {
+		c.JSON(409, gin.H{"error": "target benchmark does not use the active reconciliation rules", "benchmark_reconciliation_version": reconciliationVersion, "active_reconciliation_version": reconciliationRulesVersion})
+		return
+	}
+	var existingID string
+	if err := s.db.QueryRowContext(c, `SELECT id FROM reconciliation_e2e_runs WHERE benchmark_id=? AND status='COMPLETED' ORDER BY created_at DESC LIMIT 1`, benchmarkID).Scan(&existingID); err == nil {
+		c.JSON(409, gin.H{"error": "this frozen benchmark already has a completed immutable run", "run_id": existingID})
+		return
+	}
+
+	var sourceRunID, sourceBenchmarkID string
+	err := s.db.QueryRowContext(c, `SELECT r.id,b.id
+		FROM reconciliation_e2e_runs r
+		JOIN reconciliation_e2e_benchmarks b ON b.id=r.benchmark_id
+		WHERE r.status='COMPLETED' AND b.id<>? AND b.name=?
+		  AND b.model_name=? AND b.classification_prompt_version=? AND b.extraction_prompt_version=?
+		  AND b.schema_version=? AND b.pairing_version=?
+		ORDER BY r.completed_at DESC,r.created_at DESC LIMIT 1`, benchmarkID, name, model, classPrompt, extractionPrompt, schemaVersion, pairingVersion).Scan(&sourceRunID, &sourceBenchmarkID)
+	if err == sql.ErrNoRows {
+		c.JSON(409, gin.H{"error": "no compatible completed upstream run is available to reuse"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to locate a compatible upstream run", "detail": err.Error()})
+		return
+	}
+
+	targetDocs, err := s.loadReconciliationE2EDocuments(c, benchmarkID)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to load target benchmark documents", "detail": err.Error()})
+		return
+	}
+	sourceDocs, err := s.loadReconciliationE2EDocuments(c, sourceBenchmarkID)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to load source benchmark documents", "detail": err.Error()})
+		return
+	}
+	if len(targetDocs) != len(sourceDocs) {
+		c.JSON(409, gin.H{"error": "source and target benchmarks do not contain the same document set"})
+		return
+	}
+	sourceDocByKey := map[string]reconciliationE2EDoc{}
+	for _, d := range sourceDocs {
+		sourceDocByKey[d.DocumentKey] = d
+	}
+	for _, target := range targetDocs {
+		source, ok := sourceDocByKey[target.DocumentKey]
+		if !ok || source.Role != target.Role || source.Filename != target.Filename || source.ExpectedDocumentType != target.ExpectedDocumentType {
+			c.JSON(409, gin.H{"error": "source and target benchmark document contracts differ", "document_key": target.DocumentKey})
+			return
+		}
+		sourceExpected, _ := json.Marshal(source.ExpectedFields)
+		targetExpected, _ := json.Marshal(target.ExpectedFields)
+		if string(sourceExpected) != string(targetExpected) {
+			c.JSON(409, gin.H{"error": "source and target expected-field contracts differ", "document_key": target.DocumentKey})
+			return
+		}
+	}
+
+	type reusedJob struct {
+		documentKey                               string
+		parserSource, parserLayout, predictedType sql.NullString
+		parserPages                               sql.NullInt64
+		confidence                                sql.NullFloat64
+		reason                                    sql.NullString
+		correct                                   sql.NullBool
+		predictionsJSON, canonicalJSON            []byte
+		startedAt, completedAt                    sql.NullTime
+	}
+	rows, err := s.db.QueryContext(c, `SELECT d.document_key,j.parser_source_type,j.parser_page_count,j.parser_layout_version,j.predicted_document_type,j.classification_confidence,j.classification_reason,j.classification_correct,j.extraction_predictions_json,j.canonical_fields_json,j.started_at,j.completed_at
+		FROM reconciliation_e2e_document_jobs j JOIN reconciliation_e2e_documents d ON d.id=j.document_id
+		WHERE j.run_id=? AND j.status='COMPLETED' ORDER BY d.document_key`, sourceRunID)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to read reusable upstream document outputs", "detail": err.Error()})
+		return
+	}
+	reused := map[string]reusedJob{}
+	for rows.Next() {
+		var j reusedJob
+		if err := rows.Scan(&j.documentKey, &j.parserSource, &j.parserPages, &j.parserLayout, &j.predictedType, &j.confidence, &j.reason, &j.correct, &j.predictionsJSON, &j.canonicalJSON, &j.startedAt, &j.completedAt); err != nil {
+			rows.Close()
+			c.JSON(500, gin.H{"error": "failed to read reusable upstream document output", "detail": err.Error()})
+			return
+		}
+		reused[j.documentKey] = j
+	}
+	rows.Close()
+	if len(reused) != len(targetDocs) {
+		c.JSON(409, gin.H{"error": "compatible source run does not have all completed document outputs", "completed_outputs": len(reused), "required_outputs": len(targetDocs)})
+		return
+	}
+
+	runID := uuid.NewString()
+	tx, err := s.db.BeginTx(c, nil)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "failed to start reuse evaluation transaction", "detail": err.Error()})
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(c, `INSERT INTO reconciliation_e2e_runs (id,benchmark_id,status,total_documents,completed_documents,started_at) VALUES (?,?,'RUNNING',?,?,NOW(6))`, runID, benchmarkID, len(targetDocs), len(targetDocs)); err != nil {
+		c.JSON(500, gin.H{"error": "failed to create reuse evaluation run", "detail": err.Error()})
+		return
+	}
+	if _, err = tx.ExecContext(c, `INSERT INTO reconciliation_e2e_run_provenance (run_id,evaluation_mode,source_run_id) VALUES (?,'REUSED_UPSTREAM_OUTPUTS',?)`, runID, sourceRunID); err != nil {
+		c.JSON(500, gin.H{"error": "failed to record reuse evaluation provenance", "detail": err.Error()})
+		return
+	}
+	for _, target := range targetDocs {
+		j := reused[target.DocumentKey]
+		if _, err = tx.ExecContext(c, `INSERT INTO reconciliation_e2e_document_jobs
+			(id,run_id,document_id,status,stage,parser_source_type,parser_page_count,parser_layout_version,predicted_document_type,classification_confidence,classification_reason,classification_correct,extraction_predictions_json,canonical_fields_json,started_at,completed_at)
+			VALUES (?,?,?,'COMPLETED','COMPLETED',?,?,?,?,?,?,?,?,?,?,?)`, uuid.NewString(), runID, target.ID, j.parserSource, j.parserPages, j.parserLayout, j.predictedType, j.confidence, j.reason, j.correct, j.predictionsJSON, j.canonicalJSON, j.startedAt, j.completedAt); err != nil {
+			c.JSON(500, gin.H{"error": "failed to copy reusable document output", "document_key": target.DocumentKey, "detail": err.Error()})
+			return
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		c.JSON(500, gin.H{"error": "failed to commit reuse evaluation run", "detail": err.Error()})
+		return
+	}
+
+	s.finalizeReconciliationE2ERun(c, runID)
+	var finalStatus string
+	if err := s.db.QueryRowContext(c, `SELECT status FROM reconciliation_e2e_runs WHERE id=?`, runID).Scan(&finalStatus); err != nil {
+		c.JSON(500, gin.H{"error": "reuse evaluation was created but final status could not be read", "run_id": runID, "detail": err.Error()})
+		return
+	}
+	if finalStatus != "COMPLETED" {
+		var lastError sql.NullString
+		_ = s.db.QueryRowContext(c, `SELECT last_error FROM reconciliation_e2e_runs WHERE id=?`, runID).Scan(&lastError)
+		c.JSON(500, gin.H{"error": "reuse evaluation failed during reconciliation finalization", "run_id": runID, "detail": lastError.String})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"run_id": runID, "status": finalStatus, "evaluation_mode": "REUSED_UPSTREAM_OUTPUTS", "source_run_id": sourceRunID, "model_calls": 0})
 }
 
 func (s *Server) getReconciliationE2EProgress(c *gin.Context) {
@@ -332,7 +491,9 @@ func (s *Server) getReconciliationE2EResults(c *gin.Context) {
 	var total, completed int
 	var started, finished sql.NullTime
 	var created time.Time
-	err := s.db.QueryRowContext(c, `SELECT benchmark_id,status,total_documents,completed_documents,classification_accuracy,extraction_presence_f1,extraction_normalized_value_accuracy,extraction_field_exact_accuracy,pairing_top1_accuracy,no_match_abstention_accuracy,reconciliation_accuracy,end_to_end_scenario_accuracy,started_at,completed_at,created_at FROM reconciliation_e2e_runs WHERE id=?`, runID).Scan(&benchmarkID, &status, &total, &completed, &metrics.ClassificationAccuracy, &metrics.ExtractionPresenceF1, &metrics.ExtractionNormalizedValueAccuracy, &metrics.ExtractionFieldExactAccuracy, &metrics.PairingTop1Accuracy, &metrics.NoMatchAbstentionAccuracy, &metrics.ReconciliationAccuracy, &metrics.EndToEndScenarioAccuracy, &started, &finished, &created)
+	var evaluationMode string
+	var sourceRunID sql.NullString
+	err := s.db.QueryRowContext(c, `SELECT r.benchmark_id,r.status,r.total_documents,r.completed_documents,r.classification_accuracy,r.extraction_presence_f1,r.extraction_normalized_value_accuracy,r.extraction_field_exact_accuracy,r.pairing_top1_accuracy,r.no_match_abstention_accuracy,r.reconciliation_accuracy,r.end_to_end_scenario_accuracy,r.started_at,r.completed_at,r.created_at,COALESCE(p.evaluation_mode,'FULL_PIPELINE'),p.source_run_id FROM reconciliation_e2e_runs r LEFT JOIN reconciliation_e2e_run_provenance p ON p.run_id=r.id WHERE r.id=?`, runID).Scan(&benchmarkID, &status, &total, &completed, &metrics.ClassificationAccuracy, &metrics.ExtractionPresenceF1, &metrics.ExtractionNormalizedValueAccuracy, &metrics.ExtractionFieldExactAccuracy, &metrics.PairingTop1Accuracy, &metrics.NoMatchAbstentionAccuracy, &metrics.ReconciliationAccuracy, &metrics.EndToEndScenarioAccuracy, &started, &finished, &created, &evaluationMode, &sourceRunID)
 	if err == sql.ErrNoRows {
 		c.JSON(404, gin.H{"error": "end-to-end run not found"})
 		return
@@ -355,7 +516,11 @@ func (s *Server) getReconciliationE2EResults(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "failed to load document results", "detail": err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"run_id": runID, "benchmark_id": benchmarkID, "status": status, "total_documents": total, "completed_documents": completed, "metrics": metrics, "documents": docs, "scenarios": scenarios, "started_at": started.Time, "completed_at": finished.Time, "created_at": created})
+	out := gin.H{"run_id": runID, "benchmark_id": benchmarkID, "status": status, "total_documents": total, "completed_documents": completed, "metrics": metrics, "documents": docs, "scenarios": scenarios, "started_at": started.Time, "completed_at": finished.Time, "created_at": created, "evaluation_mode": evaluationMode}
+	if sourceRunID.Valid {
+		out["source_run_id"] = sourceRunID.String
+	}
+	c.JSON(200, out)
 }
 
 func (s *Server) processReconciliationE2ERun(ctx context.Context, runID string) {
@@ -712,7 +877,7 @@ func (s *Server) computeReconciliationE2EResults(ctx context.Context, runID stri
 				totalCorrect++
 			}
 		}
-		docsByKey[d.DocumentKey] = reconciliationDocument{ID: d.ID, Filename: d.Filename, Type: d.Role, Fields: j.fields}
+		docsByKey[d.DocumentKey] = applyCanonicalReconciliationFields(reconciliationDocument{ID: d.ID, Filename: d.Filename, Type: d.Role, Fields: j.fields})
 	}
 	metrics.ClassificationAccuracy = ratio(classCorrect, len(docs))
 	precision, recall := 0.0, 0.0

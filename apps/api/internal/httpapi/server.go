@@ -128,6 +128,7 @@ func (s *Server) Router() *gin.Engine {
 	v1.GET("/reconciliation-e2e-benchmarks/:id", s.getReconciliationE2EBenchmark)
 	v1.GET("/reconciliation-e2e-benchmarks/:id/documents/:document_key/file", s.getReconciliationE2EFixturePDF)
 	v1.POST("/reconciliation-e2e-benchmarks/:id/run", s.runReconciliationE2EBenchmark)
+	v1.POST("/reconciliation-e2e-benchmarks/:id/reuse-upstream", s.reuseReconciliationE2EUpstreamOutputs)
 	v1.GET("/reconciliation-e2e-runs/:id/progress", s.getReconciliationE2EProgress)
 	v1.GET("/reconciliation-e2e-runs/:id/results", s.getReconciliationE2EResults)
 	return r

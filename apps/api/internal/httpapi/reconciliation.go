@@ -584,12 +584,19 @@ func (s *Server) loadReconciliationDocument(ctx *gin.Context, documentID, expect
 }
 
 func buildEOBBillComparisons(eob, bill reconciliationDocument) []reconciliationComparison {
+	// Canonicalize defensively here as well as at ingestion/load boundaries. The
+	// reconciliation engine should behave identically whether fields originated
+	// from frozen benchmark JSON, stored model predictions, or production data.
+	eob = applyCanonicalReconciliationFields(eob)
+	bill = applyCanonicalReconciliationFields(bill)
+
 	out := []reconciliationComparison{}
 	out = append(out, compareTextField("provider_name", "Provider", "IDENTITY", eob, bill, []string{"provider_name"}, []string{"provider_name"}))
 	out = append(out, compareDateField("service_date", "Service date", "SERVICE", eob, bill, []string{"service_date"}, []string{"service_date"}))
 	out = append(out, compareMoneyField("billed_amount", "Billed amount vs total charges", "FINANCIAL", eob, bill, []string{"billed_amount"}, []string{"billed_amount"}))
 	out = append(out, compareMoneyField("insurance_payment", "Plan paid vs insurance payment", "FINANCIAL", eob, bill, []string{"plan_paid"}, []string{"insurance_payment"}))
 	out = append(out, compareMoneyField("patient_balance", "Patient responsibility vs bill balance", "FINANCIAL", eob, bill, []string{"patient_responsibility"}, []string{"balance_due"}))
+	out = append(out, compareAdjustmentEquation(eob, bill))
 	return out
 }
 
@@ -672,6 +679,55 @@ func compareMoneyField(key, label, category string, eob, bill reconciliationDocu
 	} else {
 		cmp.Status = "MISMATCH"
 		cmp.Rationale = fmt.Sprintf("The medical-bill value differs from the EOB by $%.2f.", d)
+	}
+	return cmp
+}
+
+func compareAdjustmentEquation(eob, bill reconciliationDocument) reconciliationComparison {
+	eobBilled, eobBilledOK := firstField(eob, []string{"billed_amount"})
+	eobAllowed, eobAllowedOK := firstField(eob, []string{"allowed_amount"})
+	billAdjustments, billAdjustmentsOK := firstField(bill, []string{"adjustments"})
+
+	cmp := reconciliationComparison{
+		Key:      "contractual_adjustment",
+		Label:    "EOB billed-minus-allowed vs bill adjustments",
+		Category: "FINANCIAL",
+		Status:   "INSUFFICIENT_INFORMATION",
+	}
+	if eobBilledOK {
+		cmp.EOBField = eobBilled.Name + " - " + eobAllowed.Name
+		cmp.EOBPage = eobBilled.PageNumber
+	}
+	if billAdjustmentsOK {
+		cmp.BillField = billAdjustments.Name
+		cmp.BillValue = billAdjustments.Value
+		cmp.BillPage = billAdjustments.PageNumber
+		cmp.BillEvidence = billAdjustments.Evidence
+	}
+	if !eobBilledOK || !eobAllowedOK || !billAdjustmentsOK {
+		cmp.Rationale = "Billed amount, allowed amount, and bill adjustments are not all available, so the contractual-adjustment equation cannot be checked."
+		return cmp
+	}
+
+	billed, err1 := parseMoney(eobBilled.Value)
+	allowed, err2 := parseMoney(eobAllowed.Value)
+	adjustments, err3 := parseMoney(billAdjustments.Value)
+	if err1 != nil || err2 != nil || err3 != nil {
+		cmp.Rationale = "At least one value required for the contractual-adjustment equation could not be normalized safely."
+		return cmp
+	}
+
+	eobAdjustment := math.Round((billed-allowed)*100) / 100
+	cmp.EOBValue = fmt.Sprintf("%.2f", eobAdjustment)
+	cmp.EOBEvidence = fmt.Sprintf("Derived from EOB billed amount %s minus allowed amount %s.", eobBilled.Value, eobAllowed.Value)
+	d := math.Round((adjustments-eobAdjustment)*100) / 100
+	cmp.Difference = &d
+	if math.Abs(d) <= 0.01 {
+		cmp.Status = "MATCH"
+		cmp.Rationale = "The provider adjustment equals the EOB billed-minus-allowed amount."
+	} else {
+		cmp.Status = "MISMATCH"
+		cmp.Rationale = fmt.Sprintf("The provider adjustment differs from the EOB billed-minus-allowed amount by $%.2f.", d)
 	}
 	return cmp
 }

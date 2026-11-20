@@ -9,7 +9,7 @@ import (
 
 const reconciliationSchemaVersion = "health-admin-reconciliation-schema-v1"
 const episodePairingVersion = "episode_pairing_v2_canonical"
-const reconciliationRulesVersion = "eob_bill_reconciliation_v2_canonical"
+const reconciliationRulesVersion = "eob_bill_reconciliation_v3_equation_based"
 
 type reconciliationCanonicalField struct {
 	CanonicalName string   `json:"canonical_name"`
