@@ -116,6 +116,7 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/extraction-results", s.createExtractionResults)
 	v1.GET("/extraction-results", s.listExtractionResults)
 	v1.GET("/reconciliation/schema", s.getReconciliationCanonicalSchema)
+	v1.GET("/reconciliation/freeze", s.getReconciliationMethodFreeze)
 	v1.GET("/reconciliation/candidates", s.listReconciliationCandidates)
 	v1.GET("/reconciliation/pair-candidates", s.rankReconciliationCandidates)
 	v1.POST("/reconciliations", s.createReconciliation)

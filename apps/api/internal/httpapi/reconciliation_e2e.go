@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
 	"encoding/base64"
@@ -26,7 +27,7 @@ import (
 const reconciliationE2EModel = "gemini-3.5-flash-lite"
 const reconciliationE2EExtractionPrompt = "health-admin-structured-extraction-v2-schema-constrained"
 
-//go:embed reconciliation_v2_fixtures/*.pdf
+//go:embed reconciliation_v2_fixtures/*.pdf reconciliation_final_test_v1_fixtures/*.pdf
 var reconciliationV2PDFs embed.FS
 
 var reconciliationE2EActive sync.Map
@@ -39,6 +40,7 @@ type reconciliationE2EDoc struct {
 	Role                 string
 	Filename             string
 	FixturePath          string
+	FixtureSHA256        sql.NullString
 	ExpectedDocumentType string
 	ExpectedFields       map[string]*string
 }
@@ -99,10 +101,11 @@ func reconciliationFieldsForType(documentType string) []string {
 }
 
 func (s *Server) listReconciliationE2EBenchmarks(c *gin.Context) {
-	rows, err := s.db.QueryContext(c, `SELECT b.id,b.name,b.version,b.description,b.status,b.model_name,b.classification_prompt_version,b.extraction_prompt_version,b.schema_version,b.pairing_version,b.reconciliation_version,b.created_at,
+	rows, err := s.db.QueryContext(c, `SELECT b.id,b.name,b.version,b.description,b.status,b.evaluation_role,b.run_limit,b.method_freeze_key,b.expectations_frozen_at,b.model_name,b.classification_prompt_version,b.extraction_prompt_version,b.schema_version,b.pairing_version,b.reconciliation_version,b.created_at,
         (SELECT COUNT(*) FROM reconciliation_e2e_documents d WHERE d.benchmark_id=b.id),
         (SELECT COUNT(*) FROM reconciliation_e2e_scenarios sc WHERE sc.benchmark_id=b.id),
-        (SELECT r.id FROM reconciliation_e2e_runs r WHERE r.benchmark_id=b.id ORDER BY r.created_at DESC LIMIT 1)
+        (SELECT r.id FROM reconciliation_e2e_runs r WHERE r.benchmark_id=b.id ORDER BY r.created_at DESC LIMIT 1),
+        (SELECT r.status FROM reconciliation_e2e_runs r WHERE r.benchmark_id=b.id ORDER BY r.created_at DESC LIMIT 1)
         FROM reconciliation_e2e_benchmarks b ORDER BY b.created_at DESC`)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "failed to list end-to-end reconciliation benchmarks", "detail": err.Error()})
@@ -111,17 +114,32 @@ func (s *Server) listReconciliationE2EBenchmarks(c *gin.Context) {
 	defer rows.Close()
 	out := []gin.H{}
 	for rows.Next() {
-		var id, name, version, description, status, model, classPrompt, extractionPrompt, schemaVersion, pairingVersion, reconciliationVersion string
+		var id, name, version, description, status, evaluationRole, model, classPrompt, extractionPrompt, schemaVersion, pairingVersion, reconciliationVersion string
+		var runLimit sql.NullInt64
+		var methodFreezeKey sql.NullString
+		var expectationsFrozen sql.NullTime
 		var created time.Time
 		var docCount, scenarioCount int
-		var latest sql.NullString
-		if err := rows.Scan(&id, &name, &version, &description, &status, &model, &classPrompt, &extractionPrompt, &schemaVersion, &pairingVersion, &reconciliationVersion, &created, &docCount, &scenarioCount, &latest); err != nil {
+		var latest, latestStatus sql.NullString
+		if err := rows.Scan(&id, &name, &version, &description, &status, &evaluationRole, &runLimit, &methodFreezeKey, &expectationsFrozen, &model, &classPrompt, &extractionPrompt, &schemaVersion, &pairingVersion, &reconciliationVersion, &created, &docCount, &scenarioCount, &latest, &latestStatus); err != nil {
 			c.JSON(500, gin.H{"error": "failed to read end-to-end benchmark", "detail": err.Error()})
 			return
 		}
-		row := gin.H{"id": id, "name": name, "version": version, "description": description, "status": status, "model_name": model, "classification_prompt_version": classPrompt, "extraction_prompt_version": extractionPrompt, "schema_version": schemaVersion, "pairing_version": pairingVersion, "reconciliation_version": reconciliationVersion, "document_count": docCount, "scenario_count": scenarioCount, "created_at": created}
+		row := gin.H{"id": id, "name": name, "version": version, "description": description, "status": status, "evaluation_role": evaluationRole, "model_name": model, "classification_prompt_version": classPrompt, "extraction_prompt_version": extractionPrompt, "schema_version": schemaVersion, "pairing_version": pairingVersion, "reconciliation_version": reconciliationVersion, "document_count": docCount, "scenario_count": scenarioCount, "created_at": created}
+		if runLimit.Valid {
+			row["run_limit"] = runLimit.Int64
+		}
+		if methodFreezeKey.Valid {
+			row["method_freeze_key"] = methodFreezeKey.String
+		}
+		if expectationsFrozen.Valid {
+			row["expectations_frozen_at"] = expectationsFrozen.Time
+		}
 		if latest.Valid {
 			row["latest_run_id"] = latest.String
+		}
+		if latestStatus.Valid {
+			row["latest_run_status"] = latestStatus.String
 		}
 		out = append(out, row)
 	}
@@ -130,46 +148,70 @@ func (s *Server) listReconciliationE2EBenchmarks(c *gin.Context) {
 
 func (s *Server) getReconciliationE2EBenchmark(c *gin.Context) {
 	benchmarkID := c.Param("id")
-	var id, name, version, description, status, model, classPrompt, extractionPrompt, schemaVersion, pairingVersion, reconciliationVersion string
+	var id, name, version, description, status, evaluationRole, model, classPrompt, extractionPrompt, schemaVersion, pairingVersion, reconciliationVersion string
+	var runLimit sql.NullInt64
+	var methodFreezeKey sql.NullString
+	var expectationsFrozen sql.NullTime
 	var created time.Time
-	if err := s.db.QueryRowContext(c, `SELECT id,name,version,description,status,model_name,classification_prompt_version,extraction_prompt_version,schema_version,pairing_version,reconciliation_version,created_at FROM reconciliation_e2e_benchmarks WHERE id=?`, benchmarkID).Scan(&id, &name, &version, &description, &status, &model, &classPrompt, &extractionPrompt, &schemaVersion, &pairingVersion, &reconciliationVersion, &created); err == sql.ErrNoRows {
+	if err := s.db.QueryRowContext(c, `SELECT id,name,version,description,status,evaluation_role,run_limit,method_freeze_key,expectations_frozen_at,model_name,classification_prompt_version,extraction_prompt_version,schema_version,pairing_version,reconciliation_version,created_at FROM reconciliation_e2e_benchmarks WHERE id=?`, benchmarkID).Scan(&id, &name, &version, &description, &status, &evaluationRole, &runLimit, &methodFreezeKey, &expectationsFrozen, &model, &classPrompt, &extractionPrompt, &schemaVersion, &pairingVersion, &reconciliationVersion, &created); err == sql.ErrNoRows {
 		c.JSON(404, gin.H{"error": "end-to-end reconciliation benchmark not found"})
 		return
 	} else if err != nil {
 		c.JSON(500, gin.H{"error": "failed to load end-to-end benchmark", "detail": err.Error()})
 		return
 	}
-	docs, err := s.loadReconciliationE2EDocuments(c, benchmarkID)
-	if err != nil {
-		c.JSON(500, gin.H{"error": "failed to load benchmark documents", "detail": err.Error()})
-		return
-	}
-	scenarios, err := s.loadReconciliationE2EScenarios(c, benchmarkID)
-	if err != nil {
-		c.JSON(500, gin.H{"error": "failed to load benchmark scenarios", "detail": err.Error()})
-		return
-	}
-	var latestRunID sql.NullString
-	_ = s.db.QueryRowContext(c, `SELECT id FROM reconciliation_e2e_runs WHERE benchmark_id=? ORDER BY created_at DESC LIMIT 1`, benchmarkID).Scan(&latestRunID)
-	docItems := make([]gin.H, 0, len(docs))
-	for _, d := range docs {
-		item := gin.H{"id": d.ID, "document_key": d.DocumentKey, "role": d.Role, "filename": d.Filename, "expected_document_type": d.ExpectedDocumentType, "expected_fields": d.ExpectedFields}
-		if d.EpisodeKey.Valid && strings.TrimSpace(d.EpisodeKey.String) != "" {
-			item["episode_key"] = d.EpisodeKey.String
+
+	var latestRunID, latestRunStatus sql.NullString
+	_ = s.db.QueryRowContext(c, `SELECT id,status FROM reconciliation_e2e_runs WHERE benchmark_id=? ORDER BY created_at DESC LIMIT 1`, benchmarkID).Scan(&latestRunID, &latestRunStatus)
+	sealed := evaluationRole == "FINAL_TEST" && (!latestRunStatus.Valid || latestRunStatus.String != "COMPLETED")
+	var docCount, scenarioCount int
+	_ = s.db.QueryRowContext(c, `SELECT (SELECT COUNT(*) FROM reconciliation_e2e_documents WHERE benchmark_id=?),(SELECT COUNT(*) FROM reconciliation_e2e_scenarios WHERE benchmark_id=?)`, benchmarkID, benchmarkID).Scan(&docCount, &scenarioCount)
+
+	docItems := []gin.H{}
+	scenarioItems := []gin.H{}
+	if !sealed {
+		docs, err := s.loadReconciliationE2EDocuments(c, benchmarkID)
+		if err != nil {
+			c.JSON(500, gin.H{"error": "failed to load benchmark documents", "detail": err.Error()})
+			return
 		}
-		docItems = append(docItems, item)
-	}
-	scenarioItems := make([]gin.H, 0, len(scenarios))
-	for _, sc := range scenarios {
-		item := gin.H{"scenario_key": sc.ScenarioKey, "eob_document_key": sc.EOBDocumentKey, "expected_pair_status": sc.ExpectedPairStatus, "expected_overall_status": sc.ExpectedOverallStatus, "notes": sc.Notes}
-		if sc.ExpectedBillDocumentKey != nil {
-			item["expected_bill_document_key"] = *sc.ExpectedBillDocumentKey
+		scenarios, err := s.loadReconciliationE2EScenarios(c, benchmarkID)
+		if err != nil {
+			c.JSON(500, gin.H{"error": "failed to load benchmark scenarios", "detail": err.Error()})
+			return
 		}
-		scenarioItems = append(scenarioItems, item)
+		docItems = make([]gin.H, 0, len(docs))
+		for _, d := range docs {
+			item := gin.H{"id": d.ID, "document_key": d.DocumentKey, "role": d.Role, "filename": d.Filename, "expected_document_type": d.ExpectedDocumentType, "expected_fields": d.ExpectedFields}
+			if d.EpisodeKey.Valid && strings.TrimSpace(d.EpisodeKey.String) != "" {
+				item["episode_key"] = d.EpisodeKey.String
+			}
+			docItems = append(docItems, item)
+		}
+		scenarioItems = make([]gin.H, 0, len(scenarios))
+		for _, sc := range scenarios {
+			item := gin.H{"scenario_key": sc.ScenarioKey, "eob_document_key": sc.EOBDocumentKey, "expected_pair_status": sc.ExpectedPairStatus, "expected_overall_status": sc.ExpectedOverallStatus, "notes": sc.Notes}
+			if sc.ExpectedBillDocumentKey != nil {
+				item["expected_bill_document_key"] = *sc.ExpectedBillDocumentKey
+			}
+			scenarioItems = append(scenarioItems, item)
+		}
 	}
-	out := gin.H{"id": id, "name": name, "version": version, "description": description, "status": status, "model_name": model, "classification_prompt_version": classPrompt, "extraction_prompt_version": extractionPrompt, "schema_version": schemaVersion, "pairing_version": pairingVersion, "reconciliation_version": reconciliationVersion, "created_at": created, "documents": docItems, "scenarios": scenarioItems}
+	out := gin.H{"id": id, "name": name, "version": version, "description": description, "status": status, "evaluation_role": evaluationRole, "sealed": sealed, "document_count": docCount, "scenario_count": scenarioCount, "model_name": model, "classification_prompt_version": classPrompt, "extraction_prompt_version": extractionPrompt, "schema_version": schemaVersion, "pairing_version": pairingVersion, "reconciliation_version": reconciliationVersion, "created_at": created, "documents": docItems, "scenarios": scenarioItems}
+	if runLimit.Valid {
+		out["run_limit"] = runLimit.Int64
+	}
+	if methodFreezeKey.Valid {
+		out["method_freeze_key"] = methodFreezeKey.String
+	}
+	if expectationsFrozen.Valid {
+		out["expectations_frozen_at"] = expectationsFrozen.Time
+	}
 	if latestRunID.Valid {
 		out["latest_run_id"] = latestRunID.String
+	}
+	if latestRunStatus.Valid {
+		out["latest_run_status"] = latestRunStatus.String
 	}
 	c.JSON(200, out)
 }
@@ -177,13 +219,21 @@ func (s *Server) getReconciliationE2EBenchmark(c *gin.Context) {
 func (s *Server) getReconciliationE2EFixturePDF(c *gin.Context) {
 	benchmarkID := c.Param("id")
 	documentKey := c.Param("document_key")
-	var filename, fixturePath string
-	if err := s.db.QueryRowContext(c, `SELECT filename,fixture_path FROM reconciliation_e2e_documents WHERE benchmark_id=? AND document_key=?`, benchmarkID, documentKey).Scan(&filename, &fixturePath); err == sql.ErrNoRows {
+	var filename, fixturePath, evaluationRole string
+	if err := s.db.QueryRowContext(c, `SELECT d.filename,d.fixture_path,b.evaluation_role FROM reconciliation_e2e_documents d JOIN reconciliation_e2e_benchmarks b ON b.id=d.benchmark_id WHERE d.benchmark_id=? AND d.document_key=?`, benchmarkID, documentKey).Scan(&filename, &fixturePath, &evaluationRole); err == sql.ErrNoRows {
 		c.JSON(404, gin.H{"error": "benchmark PDF fixture not found"})
 		return
 	} else if err != nil {
 		c.JSON(500, gin.H{"error": "failed to read benchmark PDF fixture", "detail": err.Error()})
 		return
+	}
+	if evaluationRole == "FINAL_TEST" {
+		var completed int
+		_ = s.db.QueryRowContext(c, `SELECT COUNT(*) FROM reconciliation_e2e_runs WHERE benchmark_id=? AND status='COMPLETED'`, benchmarkID).Scan(&completed)
+		if completed == 0 {
+			c.JSON(http.StatusLocked, gin.H{"error": "held-out final TEST fixtures remain sealed until the final evaluation completes"})
+			return
+		}
 	}
 	data, err := reconciliationV2PDFs.ReadFile(fixturePath)
 	if err != nil {
@@ -196,8 +246,9 @@ func (s *Server) getReconciliationE2EFixturePDF(c *gin.Context) {
 
 func (s *Server) runReconciliationE2EBenchmark(c *gin.Context) {
 	benchmarkID := c.Param("id")
-	var status, schemaVersion, pairingVersion, reconciliationVersion string
-	if err := s.db.QueryRowContext(c, `SELECT status,schema_version,pairing_version,reconciliation_version FROM reconciliation_e2e_benchmarks WHERE id=?`, benchmarkID).Scan(&status, &schemaVersion, &pairingVersion, &reconciliationVersion); err == sql.ErrNoRows {
+	var status, evaluationRole, schemaVersion, pairingVersion, reconciliationVersion string
+	var runLimit sql.NullInt64
+	if err := s.db.QueryRowContext(c, `SELECT status,evaluation_role,run_limit,schema_version,pairing_version,reconciliation_version FROM reconciliation_e2e_benchmarks WHERE id=?`, benchmarkID).Scan(&status, &evaluationRole, &runLimit, &schemaVersion, &pairingVersion, &reconciliationVersion); err == sql.ErrNoRows {
 		c.JSON(404, gin.H{"error": "end-to-end reconciliation benchmark not found"})
 		return
 	} else if err != nil {
@@ -212,6 +263,30 @@ func (s *Server) runReconciliationE2EBenchmark(c *gin.Context) {
 	if schemaVersion != reconciliationSchemaVersion || pairingVersion != episodePairingVersion || reconciliationVersion != reconciliationRulesVersion {
 		c.JSON(409, gin.H{"error": "benchmark versions do not match the active reconciliation engine", "benchmark_schema": schemaVersion, "active_schema": reconciliationSchemaVersion, "benchmark_pairing": pairingVersion, "active_pairing": episodePairingVersion, "benchmark_reconciliation": reconciliationVersion, "active_reconciliation": reconciliationRulesVersion})
 		return
+	}
+
+	if evaluationRole == "FINAL_TEST" {
+		var existingID, existingStatus string
+		err := s.db.QueryRowContext(c, `SELECT id,status FROM reconciliation_e2e_runs WHERE benchmark_id=? ORDER BY created_at ASC LIMIT 1`, benchmarkID).Scan(&existingID, &existingStatus)
+		if err == nil {
+			if existingStatus == "QUEUED" || existingStatus == "RUNNING" || existingStatus == "WAITING_FOR_QUOTA" || existingStatus == "WAITING_FOR_PROVIDER" {
+				c.JSON(http.StatusAccepted, gin.H{"run_id": existingID, "status": existingStatus, "already_running": true, "final_test_locked": true})
+				if existingStatus == "QUEUED" || existingStatus == "RUNNING" {
+					go s.processReconciliationE2ERun(context.Background(), existingID)
+				}
+				return
+			}
+			c.JSON(409, gin.H{"error": "the held-out final TEST has already consumed its single run record; create no second run and do not tune v4 from this result", "run_id": existingID, "status": existingStatus, "final_test_locked": true})
+			return
+		}
+		if err != sql.ErrNoRows {
+			c.JSON(500, gin.H{"error": "failed to verify final TEST run lock", "detail": err.Error()})
+			return
+		}
+		if runLimit.Valid && runLimit.Int64 != 1 {
+			c.JSON(409, gin.H{"error": "invalid final TEST run-limit configuration", "run_limit": runLimit.Int64})
+			return
+		}
 	}
 
 	var completedID string
@@ -233,6 +308,25 @@ func (s *Server) runReconciliationE2EBenchmark(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "benchmark has no document fixtures", "detail": fmt.Sprint(err)})
 		return
 	}
+	if evaluationRole == "FINAL_TEST" {
+		for _, d := range docs {
+			expectedHash := strings.ToLower(strings.TrimSpace(d.FixtureSHA256.String))
+			if !d.FixtureSHA256.Valid || len(expectedHash) != 64 {
+				c.JSON(500, gin.H{"error": "final TEST fixture checksum is missing; refusing an unverifiable evaluation", "document_key": d.DocumentKey})
+				return
+			}
+			data, readErr := reconciliationV2PDFs.ReadFile(d.FixturePath)
+			if readErr != nil {
+				c.JSON(500, gin.H{"error": "failed to read frozen final TEST fixture for checksum verification", "document_key": d.DocumentKey, "detail": readErr.Error()})
+				return
+			}
+			actualHash := fmt.Sprintf("%x", sha256.Sum256(data))
+			if actualHash != expectedHash {
+				c.JSON(409, gin.H{"error": "frozen final TEST fixture checksum mismatch; refusing to execute altered test material", "document_key": d.DocumentKey})
+				return
+			}
+		}
+	}
 	runID := uuid.NewString()
 	tx, err := s.db.BeginTx(c, nil)
 	if err != nil {
@@ -240,11 +334,65 @@ func (s *Server) runReconciliationE2EBenchmark(c *gin.Context) {
 		return
 	}
 	defer tx.Rollback()
+
+	// FINAL_TEST uses a dedicated row lock in addition to the friendly checks
+	// above. The SELECT ... FOR UPDATE serializes concurrent start requests so
+	// exactly one transaction can ever bind a run record to this benchmark.
+	if evaluationRole == "FINAL_TEST" {
+		var lockedRunID sql.NullString
+		err = tx.QueryRowContext(c, `SELECT run_id FROM reconciliation_e2e_final_test_locks WHERE benchmark_id=? FOR UPDATE`, benchmarkID).Scan(&lockedRunID)
+		if err == sql.ErrNoRows {
+			c.JSON(500, gin.H{"error": "final TEST run-lock row is missing; refusing to execute an unlocked final evaluation"})
+			return
+		}
+		if err != nil {
+			c.JSON(500, gin.H{"error": "failed to acquire final TEST run lock", "detail": err.Error()})
+			return
+		}
+		if lockedRunID.Valid {
+			var lockedStatus string
+			if err = tx.QueryRowContext(c, `SELECT status FROM reconciliation_e2e_runs WHERE id=?`, lockedRunID.String).Scan(&lockedStatus); err != nil {
+				c.JSON(500, gin.H{"error": "final TEST lock references an unreadable run", "run_id": lockedRunID.String, "detail": err.Error()})
+				return
+			}
+			_ = tx.Rollback()
+			if lockedStatus == "QUEUED" || lockedStatus == "RUNNING" || lockedStatus == "WAITING_FOR_QUOTA" || lockedStatus == "WAITING_FOR_PROVIDER" {
+				c.JSON(http.StatusAccepted, gin.H{"run_id": lockedRunID.String, "status": lockedStatus, "already_running": true, "final_test_locked": true})
+				if lockedStatus == "QUEUED" || lockedStatus == "RUNNING" {
+					go s.processReconciliationE2ERun(context.Background(), lockedRunID.String)
+				}
+				return
+			}
+			c.JSON(409, gin.H{"error": "the held-out final TEST has already consumed its single run record; create no second run and do not tune v4 from this result", "run_id": lockedRunID.String, "status": lockedStatus, "final_test_locked": true})
+			return
+		}
+	}
+
 	if _, err = tx.ExecContext(c, `INSERT INTO reconciliation_e2e_runs (id,benchmark_id,status,total_documents) VALUES (?,?,'QUEUED',?)`, runID, benchmarkID, len(docs)); err != nil {
 		c.JSON(500, gin.H{"error": "failed to create end-to-end benchmark run", "detail": err.Error()})
 		return
 	}
-	if _, err = tx.ExecContext(c, `INSERT INTO reconciliation_e2e_run_provenance (run_id,evaluation_mode) VALUES (?,'FULL_PIPELINE')`, runID); err != nil {
+	if evaluationRole == "FINAL_TEST" {
+		res, lockErr := tx.ExecContext(c, `UPDATE reconciliation_e2e_final_test_locks SET run_id=?,locked_at=UTC_TIMESTAMP(6) WHERE benchmark_id=? AND run_id IS NULL`, runID, benchmarkID)
+		if lockErr != nil {
+			c.JSON(500, gin.H{"error": "failed to bind final TEST run lock", "detail": lockErr.Error()})
+			return
+		}
+		affected, affectedErr := res.RowsAffected()
+		if affectedErr != nil || affected != 1 {
+			detail := "final TEST lock was not claimed"
+			if affectedErr != nil {
+				detail = affectedErr.Error()
+			}
+			c.JSON(409, gin.H{"error": "final TEST single-run lock could not be claimed; no run was committed", "detail": detail})
+			return
+		}
+	}
+	evaluationMode := "FULL_PIPELINE"
+	if evaluationRole == "FINAL_TEST" {
+		evaluationMode = "FINAL_TEST_FULL_PIPELINE"
+	}
+	if _, err = tx.ExecContext(c, `INSERT INTO reconciliation_e2e_run_provenance (run_id,evaluation_mode) VALUES (?,?)`, runID, evaluationMode); err != nil {
 		c.JSON(500, gin.H{"error": "failed to record end-to-end run provenance", "detail": err.Error()})
 		return
 	}
@@ -264,8 +412,8 @@ func (s *Server) runReconciliationE2EBenchmark(c *gin.Context) {
 
 func (s *Server) reuseReconciliationE2EUpstreamOutputs(c *gin.Context) {
 	benchmarkID := c.Param("id")
-	var name, status, model, classPrompt, extractionPrompt, schemaVersion, pairingVersion, reconciliationVersion string
-	if err := s.db.QueryRowContext(c, `SELECT name,status,model_name,classification_prompt_version,extraction_prompt_version,schema_version,pairing_version,reconciliation_version FROM reconciliation_e2e_benchmarks WHERE id=?`, benchmarkID).Scan(&name, &status, &model, &classPrompt, &extractionPrompt, &schemaVersion, &pairingVersion, &reconciliationVersion); err == sql.ErrNoRows {
+	var name, status, evaluationRole, model, classPrompt, extractionPrompt, schemaVersion, pairingVersion, reconciliationVersion string
+	if err := s.db.QueryRowContext(c, `SELECT name,status,evaluation_role,model_name,classification_prompt_version,extraction_prompt_version,schema_version,pairing_version,reconciliation_version FROM reconciliation_e2e_benchmarks WHERE id=?`, benchmarkID).Scan(&name, &status, &evaluationRole, &model, &classPrompt, &extractionPrompt, &schemaVersion, &pairingVersion, &reconciliationVersion); err == sql.ErrNoRows {
 		c.JSON(404, gin.H{"error": "end-to-end reconciliation benchmark not found"})
 		return
 	} else if err != nil {
@@ -274,6 +422,10 @@ func (s *Server) reuseReconciliationE2EUpstreamOutputs(c *gin.Context) {
 	}
 	if status != "FROZEN" {
 		c.JSON(409, gin.H{"error": "end-to-end benchmark must be frozen before reuse evaluation"})
+		return
+	}
+	if evaluationRole == "FINAL_TEST" {
+		c.JSON(409, gin.H{"error": "held-out final TEST forbids reuse of prior model outputs; it must execute the frozen full pipeline exactly once"})
 		return
 	}
 	if reconciliationVersion != reconciliationRulesVersion {
@@ -970,7 +1122,7 @@ type reconciliationE2EScenario struct {
 }
 
 func (s *Server) loadReconciliationE2EDocuments(ctx context.Context, benchmarkID string) ([]reconciliationE2EDoc, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,benchmark_id,document_key,episode_key,role,filename,fixture_path,expected_document_type,expected_fields_json FROM reconciliation_e2e_documents WHERE benchmark_id=? ORDER BY document_key`, benchmarkID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,benchmark_id,document_key,episode_key,role,filename,fixture_path,fixture_sha256,expected_document_type,expected_fields_json FROM reconciliation_e2e_documents WHERE benchmark_id=? ORDER BY document_key`, benchmarkID)
 	if err != nil {
 		return nil, err
 	}
@@ -979,7 +1131,7 @@ func (s *Server) loadReconciliationE2EDocuments(ctx context.Context, benchmarkID
 	for rows.Next() {
 		var d reconciliationE2EDoc
 		var raw []byte
-		if err := rows.Scan(&d.ID, &d.BenchmarkID, &d.DocumentKey, &d.EpisodeKey, &d.Role, &d.Filename, &d.FixturePath, &d.ExpectedDocumentType, &raw); err != nil {
+		if err := rows.Scan(&d.ID, &d.BenchmarkID, &d.DocumentKey, &d.EpisodeKey, &d.Role, &d.Filename, &d.FixturePath, &d.FixtureSHA256, &d.ExpectedDocumentType, &raw); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(raw, &d.ExpectedFields); err != nil {

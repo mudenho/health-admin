@@ -1,0 +1,427 @@
+{
+  "benchmark_id": "8c7df50a-fd8d-4c19-b8a9-75bb6ef0bb5a",
+  "name": "health-admin-reconciliation-final-test",
+  "version": "test-v1",
+  "evaluation_role": "FINAL_TEST",
+  "run_limit": 1,
+  "method_freeze_key": "reconciliation-v4-selected-2026-11-19",
+  "model_name": "gemini-3.5-flash-lite",
+  "classification_prompt_version": "health-admin-doc-classification-v1",
+  "extraction_prompt_version": "health-admin-structured-extraction-v2-schema-constrained",
+  "schema_version": "health-admin-reconciliation-schema-v1",
+  "pairing_version": "episode_pairing_v2_canonical",
+  "reconciliation_version": "eob_bill_reconciliation_v4_signed_reductions",
+  "documents": [
+    {
+      "id": "f7f0cb8b-7ec9-423c-8d06-bb94c1cecda4",
+      "document_key": "TST-001-EOB",
+      "episode_key": "TST-001",
+      "role": "EOB",
+      "filename": "tst-001-eob.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-001-eob.pdf",
+      "fixture_sha256": "8a6c0911277cd22d11488db0b57491696abd57522d1c963fb3088831801b5b23",
+      "expected_document_type": "EOB",
+      "expected_fields": {
+        "provider_name": "Redwood Dermatology",
+        "patient_name": "Julia Price",
+        "member_id": "R1001",
+        "service_date": "2026-01-12",
+        "claim_number": "RD1001",
+        "billed_amount": "350.00",
+        "allowed_amount": "210.00",
+        "plan_paid": "0.00",
+        "patient_responsibility": "210.00"
+      }
+    },
+    {
+      "id": "35184edb-191b-4fb6-8968-2946571b6c78",
+      "document_key": "TST-001-BILL",
+      "episode_key": "TST-001",
+      "role": "MEDICAL_BILL",
+      "filename": "tst-001-bill.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-001-bill.pdf",
+      "fixture_sha256": "5b1b20d82050b5ae6dfaf6ca8443fdcc219d12936a4d5dcc61e1ac09ca6d5b6b",
+      "expected_document_type": "MEDICAL_BILL",
+      "expected_fields": {
+        "provider_name": "Redwood Dermatology",
+        "patient_name": "Julia Price",
+        "member_id": "R1001",
+        "service_date": "2026-01-12",
+        "claim_number": "RD1001",
+        "billed_amount": "350.00",
+        "insurance_payment": "0.00",
+        "adjustments": "-140.00",
+        "balance_due": "210.00"
+      }
+    },
+    {
+      "id": "a6da46bc-3089-4760-92dc-0cd333c5c4d9",
+      "document_key": "TST-002-EOB",
+      "episode_key": "TST-002",
+      "role": "EOB",
+      "filename": "tst-002-eob.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-002-eob.pdf",
+      "fixture_sha256": "48408ecde55bc91bcf13638f1eb0890e729012ad7541fc5fafd0862f69e710b9",
+      "expected_document_type": "EOB",
+      "expected_fields": {
+        "provider_name": "Blue Ridge Cardiology",
+        "patient_name": "Marcus Young",
+        "member_id": "B2002",
+        "service_date": "2026-02-03",
+        "claim_number": "BR2002",
+        "billed_amount": "1800.00",
+        "allowed_amount": "1200.00",
+        "plan_paid": "900.00",
+        "patient_responsibility": "300.00"
+      }
+    },
+    {
+      "id": "fb79b342-de39-466b-82b1-5747c83eb755",
+      "document_key": "TST-002-BILL",
+      "episode_key": "TST-002",
+      "role": "MEDICAL_BILL",
+      "filename": "tst-002-bill.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-002-bill.pdf",
+      "fixture_sha256": "ad96699466f4af02d07a0f8054b2faa68ae8fbac859dc9b0d90177618e9ed812",
+      "expected_document_type": "MEDICAL_BILL",
+      "expected_fields": {
+        "provider_name": "Blue Ridge Cardiology",
+        "patient_name": "Marcus Young",
+        "member_id": "B2002",
+        "service_date": "2026-02-03",
+        "claim_number": "BR2002",
+        "billed_amount": "1800.00",
+        "insurance_payment": "-900.00",
+        "adjustments": "-600.00",
+        "balance_due": "300.00"
+      }
+    },
+    {
+      "id": "88b59702-639c-43ec-ac80-4cf951573725",
+      "document_key": "TST-003-EOB",
+      "episode_key": "TST-003",
+      "role": "EOB",
+      "filename": "tst-003-eob.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-003-eob.pdf",
+      "fixture_sha256": "678719679879085b412c7c5c943939b09fb0ee6ae84149d3a0493ebb5e0fecd0",
+      "expected_document_type": "EOB",
+      "expected_fields": {
+        "provider_name": "Green Valley Pediatrics",
+        "patient_name": "Nadia Ross",
+        "member_id": "G3003",
+        "service_date": "2026-03-15",
+        "claim_number": "GV3003",
+        "billed_amount": "640.00",
+        "allowed_amount": "480.00",
+        "plan_paid": "380.00",
+        "patient_responsibility": "100.00"
+      }
+    },
+    {
+      "id": "ed357051-e3c6-4fdf-a869-e6d2643ec6d9",
+      "document_key": "TST-003-BILL",
+      "episode_key": "TST-003",
+      "role": "MEDICAL_BILL",
+      "filename": "tst-003-bill.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-003-bill.pdf",
+      "fixture_sha256": "b773186195e8f2fbd26c23f4c5b3b40bb8b5b0242bc8a84ffdf616aab4d9e9d1",
+      "expected_document_type": "MEDICAL_BILL",
+      "expected_fields": {
+        "provider_name": "Green Valley Pediatrics",
+        "patient_name": "Nadia Ross",
+        "member_id": "G3003",
+        "service_date": "2026-03-15",
+        "claim_number": "GV3003",
+        "billed_amount": "640.00",
+        "insurance_payment": "-380.00",
+        "adjustments": "-160.00",
+        "balance_due": "175.00"
+      }
+    },
+    {
+      "id": "3c3d920b-c942-4665-9ef7-adb77f9ebab5",
+      "document_key": "TST-004-EOB",
+      "episode_key": "TST-004",
+      "role": "EOB",
+      "filename": "tst-004-eob.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-004-eob.pdf",
+      "fixture_sha256": "b4235cfec8b8867455204b04f37a35cc11811a5c949ddd5531c9a9498615ea11",
+      "expected_document_type": "EOB",
+      "expected_fields": {
+        "provider_name": "Harbor Neurology Associates",
+        "patient_name": "Omar Reed",
+        "member_id": "H4004",
+        "service_date": "2026-04-22",
+        "claim_number": "HN4004",
+        "billed_amount": "1500.00",
+        "allowed_amount": "1000.00",
+        "plan_paid": "700.00",
+        "patient_responsibility": "300.00"
+      }
+    },
+    {
+      "id": "663e2784-b21d-4e7a-8c6c-167ff66c046a",
+      "document_key": "TST-004-BILL",
+      "episode_key": "TST-004",
+      "role": "MEDICAL_BILL",
+      "filename": "tst-004-bill.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-004-bill.pdf",
+      "fixture_sha256": "975c0974e7ab2b2307df588e81f76a69923a346e1c177a63dc74511427b5dcba",
+      "expected_document_type": "MEDICAL_BILL",
+      "expected_fields": {
+        "provider_name": "Harbor Neurology Associates",
+        "patient_name": "Omar Reed",
+        "member_id": "H4004",
+        "service_date": "2026-04-22",
+        "claim_number": "HN4004",
+        "billed_amount": "1500.00",
+        "insurance_payment": "-650.00",
+        "adjustments": "-500.00",
+        "balance_due": "350.00"
+      }
+    },
+    {
+      "id": "87417362-7347-44c8-afd5-5e105edff5f3",
+      "document_key": "TST-005-EOB",
+      "episode_key": "TST-005",
+      "role": "EOB",
+      "filename": "tst-005-eob.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-005-eob.pdf",
+      "fixture_sha256": "d70e6188e49c94ff478563dd7ab16db3c1461d33517cedff71ae0ce4919461f6",
+      "expected_document_type": "EOB",
+      "expected_fields": {
+        "provider_name": "Northstar Family Clinic",
+        "patient_name": "Priya Shah",
+        "member_id": "N5005",
+        "service_date": "2026-05-10",
+        "claim_number": null,
+        "billed_amount": "725.50",
+        "allowed_amount": "500.50",
+        "plan_paid": "400.25",
+        "patient_responsibility": "100.25"
+      }
+    },
+    {
+      "id": "c94747c1-ac9a-4eca-aeef-44f6447eec43",
+      "document_key": "TST-005-BILL",
+      "episode_key": "TST-005",
+      "role": "MEDICAL_BILL",
+      "filename": "tst-005-bill.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-005-bill.pdf",
+      "fixture_sha256": "688da0312f822dee6d810b3742d35f1b2f78868a842094c5b4ad9f0285d02488",
+      "expected_document_type": "MEDICAL_BILL",
+      "expected_fields": {
+        "provider_name": "Northstar Medical Clinic",
+        "patient_name": "Priya Shah",
+        "member_id": "N5005",
+        "service_date": "2026-05-13",
+        "claim_number": null,
+        "billed_amount": "725.50",
+        "insurance_payment": "-400.25",
+        "adjustments": "-225.00",
+        "balance_due": "100.25"
+      }
+    },
+    {
+      "id": "74e9be55-a8da-43cd-b7c0-7e0e1846f9f7",
+      "document_key": "TST-006-EOB",
+      "episode_key": "TST-006",
+      "role": "EOB",
+      "filename": "tst-006-eob.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-006-eob.pdf",
+      "fixture_sha256": "c619e0119885795304ba89e54d71713c61f695f4ca6e567691489a87ca07302b",
+      "expected_document_type": "EOB",
+      "expected_fields": {
+        "provider_name": "Northside Allergy Clinic",
+        "patient_name": "Samuel Brooks",
+        "member_id": "A6006",
+        "service_date": "2026-06-06",
+        "claim_number": "NA6006",
+        "billed_amount": "430.00",
+        "allowed_amount": null,
+        "plan_paid": null,
+        "patient_responsibility": null
+      }
+    },
+    {
+      "id": "6e9a208c-f374-4d54-9b0b-b2d931b1a520",
+      "document_key": "TST-006-BILL",
+      "episode_key": "TST-006",
+      "role": "MEDICAL_BILL",
+      "filename": "tst-006-bill.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-006-bill.pdf",
+      "fixture_sha256": "fad0d53fac33dcf7a692b0f6eb3bf83828f8dc596c1bdc85de73ca555a2310f1",
+      "expected_document_type": "MEDICAL_BILL",
+      "expected_fields": {
+        "provider_name": "Northside Allergy Clinic",
+        "patient_name": "Samuel Brooks",
+        "member_id": "A6006",
+        "service_date": "2026-06-06",
+        "claim_number": "NA6006",
+        "billed_amount": "430.00",
+        "insurance_payment": null,
+        "adjustments": null,
+        "balance_due": null
+      }
+    },
+    {
+      "id": "98f44e1a-140c-427a-9eff-f8c493f62813",
+      "document_key": "TST-007-EOB",
+      "episode_key": "TST-007",
+      "role": "EOB",
+      "filename": "tst-007-eob.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-007-eob.pdf",
+      "fixture_sha256": "7ddb340789b5846ad14873460abf10edbe2ad312c04b3a86ee0b49a5ef9f29f5",
+      "expected_document_type": "EOB",
+      "expected_fields": {
+        "provider_name": "Sunrise Physical Therapy",
+        "patient_name": "Tania Moore",
+        "member_id": "S7007",
+        "service_date": "2026-07-19",
+        "claim_number": "SP7007",
+        "billed_amount": "980.00",
+        "allowed_amount": "720.00",
+        "plan_paid": "520.00",
+        "patient_responsibility": "200.00"
+      }
+    },
+    {
+      "id": "042f1fbb-7461-4616-921a-f48d7dd4bd02",
+      "document_key": "TST-007-BILL",
+      "episode_key": "TST-007",
+      "role": "MEDICAL_BILL",
+      "filename": "tst-007-bill.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-007-bill.pdf",
+      "fixture_sha256": "85446b6f8452ca16b29ae6ff2792dec75931f40162d36b7ce1685f3425cf758f",
+      "expected_document_type": "MEDICAL_BILL",
+      "expected_fields": {
+        "provider_name": "Sunrise Physical Therapy",
+        "patient_name": "Tania Moore",
+        "member_id": "S7007",
+        "service_date": "2026-07-19",
+        "claim_number": "SP7007",
+        "billed_amount": "980.00",
+        "insurance_payment": "520.00",
+        "adjustments": "260.00",
+        "balance_due": "200.00"
+      }
+    },
+    {
+      "id": "c5c7a07a-477f-4cbf-9b6d-eed62201beab",
+      "document_key": "TST-008-EOB",
+      "episode_key": "TST-008",
+      "role": "EOB",
+      "filename": "tst-008-eob.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-008-eob.pdf",
+      "fixture_sha256": "906047a16084a1d74666a4b96f1099697b739f75f21cee4171811d81be7fa463",
+      "expected_document_type": "EOB",
+      "expected_fields": {
+        "provider_name": "Westlake Imaging",
+        "patient_name": "Victor Chen",
+        "member_id": "W8008",
+        "service_date": "2026-08-08",
+        "claim_number": "WI8008",
+        "billed_amount": "1100.00",
+        "allowed_amount": "750.00",
+        "plan_paid": "600.00",
+        "patient_responsibility": "150.00"
+      }
+    },
+    {
+      "id": "29d091fd-499c-431a-997d-184e7fe9f172",
+      "document_key": "TST-008-DISTRACTOR",
+      "episode_key": null,
+      "role": "MEDICAL_BILL",
+      "filename": "tst-008-distractor-bill.pdf",
+      "fixture_path": "reconciliation_final_test_v1_fixtures/tst-008-distractor-bill.pdf",
+      "fixture_sha256": "8d61ff52d3ac29d8f1f55c6bff141040bbddd587ef71e1865a70d3c0f1c006b5",
+      "expected_document_type": "MEDICAL_BILL",
+      "expected_fields": {
+        "provider_name": "Westlake Imaging",
+        "patient_name": "Wendy Park",
+        "member_id": "W8999",
+        "service_date": "2026-09-20",
+        "claim_number": "WI8999",
+        "billed_amount": "1100.00",
+        "insurance_payment": "-600.00",
+        "adjustments": "-350.00",
+        "balance_due": "150.00"
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "2afe449a-e12e-46cd-ab75-18fe236d51bb",
+      "scenario_key": "TST-001",
+      "eob_document_key": "TST-001-EOB",
+      "expected_bill_document_key": "TST-001-BILL",
+      "expected_pair_status": "LIKELY_SAME_EPISODE",
+      "expected_overall_status": "CONSISTENT",
+      "notes": "Zero insurer payment; patient owes the full allowed amount after a contractual reduction."
+    },
+    {
+      "id": "231092c3-bf22-4ed8-acc6-f80429e60585",
+      "scenario_key": "TST-002",
+      "eob_document_key": "TST-002-EOB",
+      "expected_bill_document_key": "TST-002-BILL",
+      "expected_pair_status": "LIKELY_SAME_EPISODE",
+      "expected_overall_status": "CONSISTENT",
+      "notes": "Multiple provider adjustment line items roll into one total adjustment; finances remain consistent."
+    },
+    {
+      "id": "195d2c3b-6168-4259-979b-f82fbb6eed87",
+      "scenario_key": "TST-003",
+      "eob_document_key": "TST-003-EOB",
+      "expected_bill_document_key": "TST-003-BILL",
+      "expected_pair_status": "LIKELY_SAME_EPISODE",
+      "expected_overall_status": "MISMATCH",
+      "notes": "Same episode, but provider balance due is deliberately overstated."
+    },
+    {
+      "id": "a3341402-b6ae-4a54-8723-baceb474b306",
+      "scenario_key": "TST-004",
+      "eob_document_key": "TST-004-EOB",
+      "expected_bill_document_key": "TST-004-BILL",
+      "expected_pair_status": "LIKELY_SAME_EPISODE",
+      "expected_overall_status": "MISMATCH",
+      "notes": "Same episode; provider ledger is internally balanced but insurer payment differs from the EOB."
+    },
+    {
+      "id": "14ed7c66-82e1-434f-84a9-5641f0669537",
+      "scenario_key": "TST-005",
+      "eob_document_key": "TST-005-EOB",
+      "expected_bill_document_key": "TST-005-BILL",
+      "expected_pair_status": "POSSIBLE_MATCH",
+      "expected_overall_status": "CONSISTENT",
+      "notes": "Same episode with provider-name variation and a three-day service-date offset; finances remain consistent."
+    },
+    {
+      "id": "dc4b17d3-9e95-4efd-82ec-db4ac4e40922",
+      "scenario_key": "TST-006",
+      "eob_document_key": "TST-006-EOB",
+      "expected_bill_document_key": "TST-006-BILL",
+      "expected_pair_status": "LIKELY_SAME_EPISODE",
+      "expected_overall_status": "INSUFFICIENT_INFORMATION",
+      "notes": "Strong episode identity but too few finalized financial fields to reconcile safely."
+    },
+    {
+      "id": "9870261b-8f97-49dc-bfee-83c989cbe182",
+      "scenario_key": "TST-007",
+      "eob_document_key": "TST-007-EOB",
+      "expected_bill_document_key": "TST-007-BILL",
+      "expected_pair_status": "LIKELY_SAME_EPISODE",
+      "expected_overall_status": "CONSISTENT",
+      "notes": "Provider statement expresses payments and adjustments as positive credit magnitudes rather than negative ledger entries."
+    },
+    {
+      "id": "5836b3eb-b65f-49a7-a794-3103e7d7b572",
+      "scenario_key": "TST-008",
+      "eob_document_key": "TST-008-EOB",
+      "expected_bill_document_key": null,
+      "expected_pair_status": "UNLIKELY_MATCH",
+      "expected_overall_status": "INSUFFICIENT_INFORMATION",
+      "notes": "No matching bill exists; nearest distractor shares provider and billed amount but conflicts on patient identity and service date."
+    }
+  ],
+  "protocol": "Expectations are frozen before execution. One full-pipeline attempt only. No output reuse. No post-TEST rule/prompt/schema tuning under v4."
+}
