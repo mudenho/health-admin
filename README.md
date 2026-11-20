@@ -229,3 +229,13 @@ The reconciliation layer now uses `health-admin-reconciliation-schema-v1` to can
 
 - `/reconciliation/benchmark` - frozen v1 canonical-logic benchmark using controlled structured fields.
 - `/reconciliation/end-to-end` - frozen v2 paired-PDF benchmark covering ingestion, Gemini classification, EXP-006B extraction, canonical mapping, episode ranking, and reconciliation.
+
+
+## CSE 6950 explanation and integration closure
+
+The Independent Study prototype now includes a separate plain-language explanation research phase and an integrated demonstration route:
+
+- `/research/explanations` - frozen explanation benchmark; deterministic vs grounded-Gemini VALIDATION comparison; human review; method selection; sealed one-run TEST.
+- `/prototype` - patient-oriented research demonstration of PDF -> classify -> extract -> associate -> reconcile -> explain using completed synthetic benchmark evidence.
+
+See `docs/research/PLAIN_LANGUAGE_EXPLANATION_PROTOCOL.md` and `docs/architecture/INTEGRATED_RESEARCH_PROTOTYPE.md`.

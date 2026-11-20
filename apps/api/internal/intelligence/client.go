@@ -412,3 +412,58 @@ func (c *Client) RunMultimodalExtraction(ctx context.Context, in MultimodalExtra
 	}
 	return &out, nil
 }
+
+type GroundedExplanationCase struct {
+	CaseID           string         `json:"case_id"`
+	Scope            string         `json:"scope"`
+	Title            string         `json:"title"`
+	Context          map[string]any `json:"context"`
+	RequiredFactIDs  []string       `json:"required_fact_ids"`
+	AllowedActionIDs []string       `json:"allowed_action_ids"`
+}
+
+type GroundedExplanationRequest struct {
+	Cases         []GroundedExplanationCase `json:"cases"`
+	Configuration map[string]any            `json:"configuration"`
+}
+
+type GroundedExplanationResult struct {
+	CaseID        string         `json:"case_id"`
+	Model         string         `json:"model"`
+	PromptVersion string         `json:"prompt_version"`
+	Output        map[string]any `json:"output"`
+	Usage         map[string]any `json:"usage"`
+}
+
+type GroundedExplanationResponse struct {
+	Method        string                      `json:"method"`
+	PromptVersion string                      `json:"prompt_version"`
+	Model         string                      `json:"model"`
+	Results       []GroundedExplanationResult `json:"results"`
+}
+
+func (c *Client) RunGroundedExplanations(ctx context.Context, in GroundedExplanationRequest) (*GroundedExplanationResponse, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/explain/grounded", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: b}
+	}
+	var out GroundedExplanationResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

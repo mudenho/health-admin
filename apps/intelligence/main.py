@@ -551,3 +551,48 @@ def extract_multimodal_zero_shot(request: MultimodalExtractionRequest):
         }) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+# Plain-language explanation experiment: grounded generation over frozen structured evidence.
+from grounded_explanation import GroundedExplanationCase, run_grounded_explanations
+
+
+class GroundedExplanationCaseInput(BaseModel):
+    case_id: str
+    scope: str
+    title: str
+    context: dict[str, Any]
+    required_fact_ids: list[str] = Field(default_factory=list)
+    allowed_action_ids: list[str] = Field(default_factory=list)
+
+
+class GroundedExplanationRequest(BaseModel):
+    cases: list[GroundedExplanationCaseInput] = Field(min_length=1)
+    configuration: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/v1/explain/grounded")
+def explain_grounded(request: GroundedExplanationRequest):
+    try:
+        cases = [GroundedExplanationCase(
+            case_id=c.case_id,
+            scope=c.scope,
+            title=c.title,
+            context=c.context,
+            required_fact_ids=c.required_fact_ids,
+            allowed_action_ids=c.allowed_action_ids,
+        ) for c in request.cases]
+        return run_grounded_explanations(cases, request.configuration)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GeminiQuotaError as exc:
+        raise HTTPException(status_code=429, detail={
+            "code": "GEMINI_QUOTA_EXHAUSTED", "message": str(exc),
+            "retry_after_seconds": exc.retry_after_seconds,
+        }) from exc
+    except GeminiTransientError as exc:
+        raise HTTPException(status_code=503, detail={
+            "code": "GEMINI_TEMPORARILY_UNAVAILABLE", "message": str(exc),
+            "retry_after_seconds": exc.retry_after_seconds,
+        }) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc

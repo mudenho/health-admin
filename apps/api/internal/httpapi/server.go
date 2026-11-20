@@ -132,6 +132,15 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/reconciliation-e2e-benchmarks/:id/reuse-upstream", s.reuseReconciliationE2EUpstreamOutputs)
 	v1.GET("/reconciliation-e2e-runs/:id/progress", s.getReconciliationE2EProgress)
 	v1.GET("/reconciliation-e2e-runs/:id/results", s.getReconciliationE2EResults)
+	v1.GET("/explanation-benchmarks", s.listExplanationBenchmarks)
+	v1.GET("/explanation-benchmarks/:id", s.getExplanationBenchmark)
+	v1.POST("/explanation-benchmarks/:id/run", s.runExplanationBenchmark)
+	v1.POST("/explanation-benchmarks/:id/select-method", s.selectExplanationMethod)
+	v1.GET("/explanation-runs", s.listExplanationRuns)
+	v1.GET("/explanation-runs/:id", s.getExplanationRun)
+	v1.PUT("/explanation-results/:id/review", s.reviewExplanationResult)
+	v1.GET("/reconciliations/:id/plain-language-explanation", s.getReconciliationPlainLanguageExplanation)
+	v1.GET("/reconciliation-e2e-runs/:id/scenarios/:scenario_key/plain-language-explanation", s.getReconciliationE2EScenarioPlainLanguageExplanation)
 	return r
 }
 
