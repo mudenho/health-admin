@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 
+	"health-admin/apps/api/internal/intelligence"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"health-admin/apps/api/internal/intelligence"
 )
 
 func (s *Server) runLayoutExtractionBaselineExperiment(c *gin.Context) {

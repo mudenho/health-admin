@@ -10,9 +10,8 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any
-
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, precision_recall_fscore_support
+from typing import Any
 
 LABELS = ["CLAIM_DENIAL", "EOB", "MEDICAL_BILL", "OTHER"]
 
@@ -22,7 +21,8 @@ logger = logging.getLogger("health_admin.gemini")
 
 
 class GeminiQuotaError(RuntimeError):
-    def __init__(self, message: str, retry_after_seconds: int | None = None, status_code: int = 429, file_info: dict[str, str] | None = None):
+    def __init__(self, message: str, retry_after_seconds: int | None = None, status_code: int = 429,
+                 file_info: dict[str, str] | None = None):
         super().__init__(message)
         self.retry_after_seconds = retry_after_seconds
         self.status_code = status_code
@@ -30,7 +30,8 @@ class GeminiQuotaError(RuntimeError):
 
 
 class GeminiTransientError(RuntimeError):
-    def __init__(self, message: str, retry_after_seconds: int | None = None, status_code: int = 503, file_info: dict[str, str] | None = None):
+    def __init__(self, message: str, retry_after_seconds: int | None = None, status_code: int = 503,
+                 file_info: dict[str, str] | None = None):
         super().__init__(message)
         self.retry_after_seconds = retry_after_seconds
         self.status_code = status_code
@@ -65,7 +66,7 @@ def _safe_json(value: Any, limit: int = 12000) -> str:
     except Exception:
         rendered = repr(value)
     if len(rendered) > limit:
-        return rendered[:limit] + f"...<truncated {len(rendered)-limit} chars>"
+        return rendered[:limit] + f"...<truncated {len(rendered) - limit} chars>"
     return rendered
 
 
@@ -280,7 +281,8 @@ def _upload_pdf_to_gemini(pdf_bytes: bytes, filename: str, api_key: str, timeout
     if not name or not uri:
         raise RuntimeError(f"Gemini file upload response missing name/uri: {str(payload)[:1000]}")
     expires_at = str(file_info.get("expirationTime") or file_info.get("expiration_time") or "").strip()
-    _debug("upload_complete", file_name=name, file_uri=uri, mime_type=mime_type, expires_at=expires_at, response=payload)
+    _debug("upload_complete", file_name=name, file_uri=uri, mime_type=mime_type, expires_at=expires_at,
+           response=payload)
     return {"name": name, "uri": uri, "mime_type": mime_type, "expires_at": expires_at}
 
 
@@ -330,12 +332,12 @@ def _delete_gemini_file(name: str, api_key: str) -> None:
 
 
 def classify_pdf_with_gemini(
-    pdf_bytes: bytes,
-    filename: str,
-    model: str,
-    api_key: str,
-    timeout_seconds: int = 240,
-    existing_file: dict[str, str] | None = None,
+        pdf_bytes: bytes,
+        filename: str,
+        model: str,
+        api_key: str,
+        timeout_seconds: int = 240,
+        existing_file: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     if not api_key:
         raise ValueError("GEMINI_API_KEY is not configured")
@@ -354,7 +356,8 @@ def classify_pdf_with_gemini(
 
     file_info = dict(existing_file or {})
     if file_info.get("name") and file_info.get("uri"):
-        _debug("reuse_file", file_name=file_info.get("name"), file_uri=file_info.get("uri"), expires_at=file_info.get("expires_at"))
+        _debug("reuse_file", file_name=file_info.get("name"), file_uri=file_info.get("uri"),
+               expires_at=file_info.get("expires_at"))
     else:
         file_info = _upload_pdf_to_gemini(pdf_bytes, filename, api_key, min(timeout_seconds, 120))
 
@@ -430,8 +433,8 @@ def classify_pdf_with_gemini(
 
 
 def run_multimodal_zero_shot(
-    eval_samples: list[MultimodalSample],
-    configuration: dict[str, Any] | None = None,
+        eval_samples: list[MultimodalSample],
+        configuration: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not eval_samples:
         raise ValueError("evaluation split has no samples")

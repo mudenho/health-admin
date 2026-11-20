@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
-import re
 from typing import Any
 
 
@@ -46,7 +46,8 @@ ALIASES: dict[str, list[str]] = {
     "revision_date": ["revision date"],
 }
 
-MONEY_HINTS = ("amount", "paid", "payment", "charge", "copay", "coinsurance", "deductible", "responsibility", "balance", "cost")
+MONEY_HINTS = ("amount", "paid", "payment", "charge", "copay", "coinsurance", "deductible", "responsibility", "balance",
+               "cost")
 DATE_HINTS = ("date", "deadline")
 
 
@@ -151,7 +152,8 @@ def _normalize(field: str, raw: str) -> str:
     return re.sub(r"\s+", " ", raw).strip()
 
 
-def run_text_extraction_baseline(samples: list[ExtractionSample], configuration: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_text_extraction_baseline(samples: list[ExtractionSample], configuration: dict[str, Any] | None = None) -> dict[
+    str, Any]:
     predictions = []
     for sample in samples:
         for field in sample.fields:

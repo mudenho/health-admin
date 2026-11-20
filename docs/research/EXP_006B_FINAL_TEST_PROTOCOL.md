@@ -3,6 +3,7 @@
 Selected method: EXP-006B Schema-Constrained Multimodal Extraction.
 
 Locked configuration:
+
 - Benchmark: health-admin-extraction-v1 (FROZEN)
 - Model: gemini-3.5-flash-lite
 - Pipeline: multimodal_extraction v2
@@ -11,6 +12,7 @@ Locked configuration:
 - Evaluation split: TEST
 
 Protocol:
+
 1. EXP-006B validation must already be completed and persisted.
 2. TEST jobs are created from the frozen TEST split only.
 3. Validation jobs/results are never overwritten or mixed with TEST jobs/results.

@@ -22,18 +22,19 @@ Research prototype for automated understanding and organization of U.S. healthca
 
 All application services use host ports in the 7000-7100 range. Your existing local MySQL remains on 3306.
 
-| Service | URL / Port |
-|---|---|
-| Web | http://localhost:7000 |
-| Go API | http://localhost:7001 |
-| Intelligence API | http://localhost:7002 |
+| Service            | URL / Port            |
+|--------------------|-----------------------|
+| Web                | http://localhost:7000 |
+| Go API             | http://localhost:7001 |
+| Intelligence API   | http://localhost:7002 |
 | RustFS S3 endpoint | http://localhost:7003 |
-| RustFS console | http://localhost:7004 |
-| Local MySQL | localhost:3306 |
+| RustFS console     | http://localhost:7004 |
+| Local MySQL        | localhost:3306        |
 
 ## 1. Prepare local MySQL
 
-The Docker stack intentionally does **not** start another MySQL container. The Go API connects from Docker to the MySQL server already running on your host at port 3306.
+The Docker stack intentionally does **not** start another MySQL container. The Go API connects from Docker to the MySQL
+server already running on your host at port 3306.
 
 Create the research database and a user that Docker can connect with:
 
@@ -51,7 +52,8 @@ GRANT ALL PRIVILEGES ON health_admin.*
 FLUSH PRIVILEGES;
 ```
 
-If you prefer different credentials, update `.env` before startup. The API runs all schema migrations automatically once it connects. It also waits for RustFS and creates the object-storage bucket automatically.
+If you prefer different credentials, update `.env` before startup. The API runs all schema migrations automatically once
+it connects. It also waits for RustFS and creates the object-storage bucket automatically.
 
 ## 2. Environment
 
@@ -81,7 +83,8 @@ CORS_ALLOWED_ORIGINS=http://localhost:7000,http://127.0.0.1:7000
 docker compose up --build
 ```
 
-The API reaches host MySQL through `host.docker.internal:3306`. An `extra_hosts` mapping is included for environments that require the Docker host-gateway alias.
+The API reaches host MySQL through `host.docker.internal:3306`. An `extra_hosts` mapping is included for environments
+that require the Docker host-gateway alias.
 
 ## 4. Smoke checks
 
@@ -103,7 +106,9 @@ Then open:
 
 ## Why the previous browser error occurred
 
-The earlier web build called `http://localhost:8080/api/v1`. Port 8080 was already occupied, so the browser reached a different service, received `404`, and then reported a CORS error because that service did not send Health Admin's CORS headers.
+The earlier web build called `http://localhost:8080/api/v1`. Port 8080 was already occupied, so the browser reached a
+different service, received `404`, and then reported a CORS error because that service did not send Health Admin's CORS
+headers.
 
 This revision fixes both causes:
 
@@ -124,7 +129,8 @@ For each word it stores:
 - OCR confidence when applicable
 - block / line / word identifiers when available
 
-Digital PDFs use PyMuPDF word geometry. Image-only pages use Tesseract `image_to_data`; pixel boxes are mapped back to the PDF coordinate system.
+Digital PDFs use PyMuPDF word geometry. Image-only pages use Tesseract `image_to_data`; pixel boxes are mapped back to
+the PDF coordinate system.
 
 Research endpoints:
 
@@ -141,44 +147,63 @@ The research UI supports the first text-only baseline:
 - train split: `DEVELOPMENT`
 - default evaluation split: `VALIDATION`
 - classifier: TF-IDF + Logistic Regression
-- stored metrics: accuracy, macro precision/recall/F1, per-class metrics, confusion matrix, confidence, and per-document predictions
+- stored metrics: accuracy, macro precision/recall/F1, per-class metrics, confusion matrix, confidence, and per-document
+  predictions
 
 The `TEST` split should remain untouched until the candidate method has been selected.
 
 ## Hybrid OCR parser (v3)
 
-The document processor now detects sparse native-text layers over page-sized images and runs OCR on those pages instead of assuming that any native text means the page is fully digital. Page-level extraction diagnostics are persisted, and the Research screen can reprocess an entire dataset sequentially before rerunning experiments. See `docs/research/HYBRID_OCR_PARSER_V3.md`.
-
+The document processor now detects sparse native-text layers over page-sized images and runs OCR on those pages instead
+of assuming that any native text means the page is fully digital. Page-level extraction diagnostics are persisted, and
+the Research screen can reprocess an entire dataset sequentially before rerunning experiments. See
+`docs/research/HYBRID_OCR_PARSER_V3.md`.
 
 ## EXP-003 multimodal classification
 
-EXP-003 uses the Google Gemini API to classify the original validation PDFs directly (zero-shot). Add a Gemini API key to your local `.env` before starting the stack:
+EXP-003 uses the Google Gemini API to classify the original validation PDFs directly (zero-shot). Add a Gemini API key
+to your local `.env` before starting the stack:
 
 ```env
 GEMINI_API_KEY=your_key_here
 GEMINI_MODEL=gemini-3.8-flash
 ```
 
-The key is passed only to the `intelligence` container. Do not commit it. Use only the public, synthetic, or de-identified research corpus; do not send real patient PHI to an external model API.
+The key is passed only to the `intelligence` container. Do not commit it. Use only the public, synthetic, or
+de-identified research corpus; do not send real patient PHI to an external model API.
 
-After startup, use **EXP-003 multimodal preset** on the Research page, register the experiment, and run VALIDATION. TEST remains untouched until model selection.
+After startup, use **EXP-003 multimodal preset** on the Research page, register the experiment, and run VALIDATION. TEST
+remains untouched until model selection.
 
 ## EXP-003 background execution
-Multimodal validation is asynchronous and persisted in MySQL. The Research UI shows per-experiment progress and supports retrying failed documents without resending completed predictions. See `docs/research/EXP_003_ASYNC_EXECUTION.md`.
+
+Multimodal validation is asynchronous and persisted in MySQL. The Research UI shows per-experiment progress and supports
+retrying failed documents without resending completed predictions. See `docs/research/EXP_003_ASYNC_EXECUTION.md`.
 
 ## Gemini debug logging
-To troubleshoot EXP-003 upstream failures, set `GEMINI_DEBUG_LOG=true` on the intelligence service. Debug logs include request phase, endpoint, model, filename, PDF byte count/SHA-256 prefix, Files API metadata, sanitized generateContent payload, HTTP status, and response/error body. The Gemini API key and raw PDF/base64 bytes are never logged. Disable after troubleshooting.
+
+To troubleshoot EXP-003 upstream failures, set `GEMINI_DEBUG_LOG=true` on the intelligence service. Debug logs include
+request phase, endpoint, model, filename, PDF byte count/SHA-256 prefix, Files API metadata, sanitized generateContent
+payload, HTTP status, and response/error body. The Gemini API key and raw PDF/base64 bytes are never logged. Disable
+after troubleshooting.
 
 ### EXP-003 quota-aware execution
-Multimodal experiments persist Gemini quota exhaustion as `WAITING_FOR_QUOTA` / `RATE_LIMITED` and automatically resume at the upstream `RetryInfo.retryDelay` time. Migration 008 adds the required states and `next_retry_at` field.
+
+Multimodal experiments persist Gemini quota exhaustion as `WAITING_FOR_QUOTA` / `RATE_LIMITED` and automatically resume
+at the upstream `RetryInfo.retryDelay` time. Migration 008 adds the required states and `next_retry_at` field.
 
 ## EXP-003 transient backoff update
 
-Multimodal validation now distinguishes provider quota exhaustion from temporary provider overload. Gemini 429 responses enter a quota wait without consuming the transient retry budget. Gemini 503/network timeout responses enter persisted exponential backoff (30s, 60s, 120s) and automatically resume. Gemini Files API metadata is stored per job and reused across retries until expiration, avoiding repeated PDF uploads.
+Multimodal validation now distinguishes provider quota exhaustion from temporary provider overload. Gemini 429 responses
+enter a quota wait without consuming the transient retry budget. Gemini 503/network timeout responses enter persisted
+exponential backoff (30s, 60s, 120s) and automatically resume. Gemini Files API metadata is stored per job and reused
+across retries until expiration, avoiding repeated PDF uploads.
 
 ## Migration runner fix
 
-The API now records applied migrations in `schema_migrations`. Existing databases created before migration tracking are bootstrapped by inspecting the current schema, preventing migrations 008/009 from re-adding existing columns on every restart.
+The API now records applied migrations in `schema_migrations`. Existing databases created before migration tracking are
+bootstrapped by inspecting the current schema, preventing migrations 008/009 from re-adding existing columns on every
+restart.
 
 ## EXP-003 retry scheduler recovery fix
 
@@ -187,55 +212,93 @@ EXP-003 now uses two resume mechanisms for `WAITING_FOR_RETRY` and `WAITING_FOR_
 1. the existing per-job in-memory timer for prompt wake-up; and
 2. a durable 15-second database sweeper that resumes any overdue job whose `next_retry_at` has passed.
 
-All due-time SQL comparisons use `UTC_TIMESTAMP(6)` to avoid MySQL session timezone ambiguity. This prevents a persisted `RETRY_SCHEDULED` or `RATE_LIMITED` job from remaining stuck indefinitely if an in-memory timer is lost or an API restart occurs.
+All due-time SQL comparisons use `UTC_TIMESTAMP(6)` to avoid MySQL session timezone ambiguity. This prevents a persisted
+`RETRY_SCHEDULED` or `RATE_LIMITED` job from remaining stuck indefinitely if an in-memory timer is lost or an API
+restart occurs.
 
 ### EXP-003 provider circuit breaker
-Repeated Gemini 503/temporary-unavailability responses now open a model-wide circuit breaker. EXP-003 pauses as `WAITING_FOR_PROVIDER`, resumes automatically after a 5/10/20-minute cooldown, reuses active Gemini Files API uploads, and preserves the fixed model for research validity. See `docs/research/EXP_003_PROVIDER_CIRCUIT_BREAKER.md`.
 
+Repeated Gemini 503/temporary-unavailability responses now open a model-wide circuit breaker. EXP-003 pauses as
+`WAITING_FOR_PROVIDER`, resumes automatically after a 5/10/20-minute cooldown, reuses active Gemini Files API uploads,
+and preserves the fixed model for research validity. See `docs/research/EXP_003_PROVIDER_CIRCUIT_BREAKER.md`.
 
 ## EXP-003B model alternative
-The Research page now includes an EXP-003B preset using `gemini-3.5-flash-lite`. Multimodal experiment registration persists the selected provider model ID in `configuration_json`; changing the display label alone no longer silently leaves the provider model at Gemini 3.8 Flash.
+
+The Research page now includes an EXP-003B preset using `gemini-3.5-flash-lite`. Multimodal experiment registration
+persists the selected provider model ID in `configuration_json`; changing the display label alone no longer silently
+leaves the provider model at Gemini 3.8 Flash.
 
 ## Final held-out TEST evaluation
-The Research UI supports a one-time locked TEST evaluation for the selected multimodal experiment. Validation metrics remain immutable; TEST predictions/metrics are persisted separately. See `docs/research/FINAL_TEST_PROTOCOL.md`.
+
+The Research UI supports a one-time locked TEST evaluation for the selected multimodal experiment. Validation metrics
+remain immutable; TEST predictions/metrics are persisted separately. See `docs/research/FINAL_TEST_PROTOCOL.md`.
 
 ## Extraction readiness / benchmark audit
 
-The Research page now derives an extraction benchmark audit from the existing reviewed/approved field annotations. `GET /api/v1/datasets/:id/extraction-readiness` reports class/split coverage, field inventory, explicit-absence semantics, candidate CORE/EXTENDED/RARE tiers, normalization/page-evidence warnings, and canonical field-name conflicts. See `docs/research/EXTRACTION_BENCHMARK_AUDIT.md`.
+The Research page now derives an extraction benchmark audit from the existing reviewed/approved field annotations.
+`GET /api/v1/datasets/:id/extraction-readiness` reports class/split coverage, field inventory, explicit-absence
+semantics, candidate CORE/EXTENDED/RARE tiers, normalization/page-evidence warnings, and canonical field-name conflicts.
+See `docs/research/EXTRACTION_BENCHMARK_AUDIT.md`.
 
 ## Frozen extraction benchmark
 
-The Research page can freeze the audited field-level corpus as `health-admin-extraction-v1`. The immutable snapshot distinguishes PRESENT, ABSENT, and manually verified TEMPLATE_PLACEHOLDER rows and is intended as the fixed evaluation source for EXP-004 and later extraction experiments. See `docs/research/EXTRACTION_BENCHMARK_FREEZE.md`.
+The Research page can freeze the audited field-level corpus as `health-admin-extraction-v1`. The immutable snapshot
+distinguishes PRESENT, ABSENT, and manually verified TEMPLATE_PLACEHOLDER rows and is intended as the fixed evaluation
+source for EXP-004 and later extraction experiments. See `docs/research/EXTRACTION_BENCHMARK_FREEZE.md`.
 
 ## EXP-004 text-only structured extraction baseline
-After `health-admin-extraction-v1` is frozen, register EXP-004 from Research. The baseline uses parsed text only (no layout/images/LLM), evaluates frozen CORE fields on VALIDATION, and preserves TEST for final method selection.
+
+After `health-admin-extraction-v1` is frozen, register EXP-004 from Research. The baseline uses parsed text only (no
+layout/images/LLM), evaluates frozen CORE fields on VALIDATION, and preserves TEST for final method selection.
 
 ## EXP-005 Layout-Aware Structured Extraction
+
 - Adds a deterministic spatial extraction baseline using frozen CORE fields from health-admin-extraction-v1.
 - Validation-only; TEST remains locked.
 - See docs/research/EXP_005_LAYOUT_EXTRACTION_BASELINE.md.
 
 ### EXP-006 multimodal structured extraction
-The Research page can register and run `EXP-006 Multimodal Structured Extraction` against frozen `health-admin-extraction-v1`. It uses Gemini 3.5 Flash-Lite on original PDFs, runs asynchronously with persisted per-document jobs, and evaluates only VALIDATION until a final extraction method is selected.
+
+The Research page can register and run `EXP-006 Multimodal Structured Extraction` against frozen
+`health-admin-extraction-v1`. It uses Gemini 3.5 Flash-Lite on original PDFs, runs asynchronously with persisted
+per-document jobs, and evaluates only VALIDATION until a final extraction method is selected.
 
 ## Episode candidate ranking
-The reconciliation workspace now ranks medical bills for a selected EOB before financial reconciliation. Ranking uses provider, service-date, patient/member identity, and billed-amount evidence and reports both an episode score and evidence coverage. See `docs/architecture/EOB_BILL_EPISODE_PAIRING_V1.md`.
+
+The reconciliation workspace now ranks medical bills for a selected EOB before financial reconciliation. Ranking uses
+provider, service-date, patient/member identity, and billed-amount evidence and reports both an episode score and
+evidence coverage. See `docs/architecture/EOB_BILL_EPISODE_PAIRING_V1.md`.
 
 ## Reconciliation research phase
 
-The reconciliation layer now uses `health-admin-reconciliation-schema-v1` to canonicalize heterogeneous EOB/bill field names before episode pairing. A frozen synthetic benchmark, `health-admin-reconciliation-v1`, is available at `/reconciliation/benchmark` to evaluate pairing and administrative-consistency rules independently of extraction error. See `docs/architecture/CANONICAL_RECONCILIATION_SCHEMA_AND_BENCHMARK_V1.md`.
+The reconciliation layer now uses `health-admin-reconciliation-schema-v1` to canonicalize heterogeneous EOB/bill field
+names before episode pairing. A frozen synthetic benchmark, `health-admin-reconciliation-v1`, is available at
+`/reconciliation/benchmark` to evaluate pairing and administrative-consistency rules independently of extraction error.
+See `docs/architecture/CANONICAL_RECONCILIATION_SCHEMA_AND_BENCHMARK_V1.md`.
 
 ## Reconciliation research benchmarks
 
 - `/reconciliation/benchmark` - frozen v1 canonical-logic benchmark using controlled structured fields.
-- `/reconciliation/end-to-end` - frozen v2 paired-PDF benchmark covering ingestion, Gemini classification, EXP-006B extraction, canonical mapping, episode ranking, and reconciliation.
-
+- `/reconciliation/end-to-end` - frozen v2 paired-PDF benchmark covering ingestion, Gemini classification, EXP-006B
+  extraction, canonical mapping, episode ranking, and reconciliation.
 
 ## CSE 6950 explanation and integration closure
 
-The Independent Study prototype now includes a separate plain-language explanation research phase and an integrated demonstration route:
+The Independent Study prototype now includes a separate plain-language explanation research phase and an integrated
+demonstration route:
 
-- `/research/explanations` - frozen explanation benchmark; deterministic vs grounded-Gemini VALIDATION comparison; human review; method selection; sealed one-run TEST.
-- `/prototype` - patient-oriented research demonstration of PDF -> classify -> extract -> associate -> reconcile -> explain using completed synthetic benchmark evidence.
+- `/research/explanations` - frozen explanation benchmark; deterministic vs grounded-Gemini VALIDATION comparison; human
+  review; method selection; sealed one-run TEST.
+- `/prototype` - patient-oriented research demonstration of PDF -> classify -> extract -> associate -> reconcile ->
+  explain using completed synthetic benchmark evidence.
 
 See `docs/research/PLAIN_LANGUAGE_EXPLANATION_PROTOCOL.md` and `docs/architecture/INTEGRATED_RESEARCH_PROTOTYPE.md`.
+
+## Explanation final TEST attestation
+
+Migration `026_explanation_final_test_attestation.sql` closes the explanation study after the single TEST run has
+completed and every TEST output has a saved human review. It creates a SHA-256 research attestation over the frozen
+method, automated metrics, exact per-case outputs, and human review values. The attested TEST run, reviews, and selected
+method are then frozen by the research API/state machine. The SHA-256 attestation is recomputed on read to make
+out-of-band database changes detectable. The explanation research UI displays the fingerprint, integrity status, and
+final human scores read-only. See `docs/research/EXPLANATION_FINAL_TEST_CLOSURE.md`.

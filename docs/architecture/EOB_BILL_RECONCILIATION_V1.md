@@ -2,17 +2,24 @@
 
 ## Purpose
 
-This phase moves Health Admin from single-document understanding to patient-side administrative reconciliation. The engine compares a selected Explanation of Benefits (EOB) and provider medical bill using structured, source-grounded fields.
+This phase moves Health Admin from single-document understanding to patient-side administrative reconciliation. The
+engine compares a selected Explanation of Benefits (EOB) and provider medical bill using structured, source-grounded
+fields.
 
-The engine deliberately avoids legal, coverage, or payment determinations. It reports only whether the available administrative records appear related and whether comparable fields agree.
+The engine deliberately avoids legal, coverage, or payment determinations. It reports only whether the available
+administrative records appear related and whether comparable fields agree.
 
 ## Input modes
 
 ### GROUND_TRUTH
-Uses reviewed/approved human annotations. This isolates reconciliation-rule quality from extraction quality and is the preferred mode for validating the reconciliation engine itself.
+
+Uses reviewed/approved human annotations. This isolates reconciliation-rule quality from extraction quality and is the
+preferred mode for validating the reconciliation engine itself.
 
 ### MODEL_OUTPUT
-Uses stored EXP-006B (`multimodal_extraction`, pipeline v2) predictions when available. This measures end-to-end behavior, including upstream extraction errors.
+
+Uses stored EXP-006B (`multimodal_extraction`, pipeline v2) predictions when available. This measures end-to-end
+behavior, including upstream extraction errors.
 
 The engine never silently falls back from model output to ground truth.
 
@@ -58,7 +65,8 @@ The overall administrative outcome is:
 - `MISMATCH` — documents appear related and at least one comparable financial value disagrees;
 - `INSUFFICIENT_INFORMATION` — episode association is weak/uncertain or too few financial values can be compared safely.
 
-A `CONSISTENT` result means only that the available records agree administratively. It does not establish that a charge is medically necessary, legally collectible, contractually correct, or covered under a plan.
+A `CONSISTENT` result means only that the available records agree administratively. It does not establish that a charge
+is medically necessary, legally collectible, contractually correct, or covered under a plan.
 
 ## API
 
@@ -74,7 +82,8 @@ Migration `018_eob_bill_reconciliation.sql` creates:
 - `reconciliation_runs`
 - `reconciliation_comparisons`
 
-The persisted record is an audit trail of the inputs, source mode, pair status, overall result, field-level comparisons, differences, and rationale.
+The persisted record is an audit trail of the inputs, source mode, pair status, overall result, field-level comparisons,
+differences, and rationale.
 
 ## Current limitations
 
@@ -82,9 +91,11 @@ The persisted record is an audit trail of the inputs, source mode, pair status, 
 - service-date matching is exact for a single normalized date;
 - provider-name matching is token based;
 - line-item reconciliation is not yet implemented;
-- prior patient payments, previous balances, refunds, and multi-claim statements can explain apparent balance differences and need richer rules in later versions;
+- prior patient payments, previous balances, refunds, and multi-claim statements can explain apparent balance
+  differences and need richer rules in later versions;
 - automatic episode/case association remains a separate future layer.
 
 ## Next engineering step
 
-After validating v1 on controlled pairs, extend the engine to line-item/claim-level reconciliation and case association, while retaining provenance and conservative `INSUFFICIENT_INFORMATION` behavior.
+After validating v1 on controlled pairs, extend the engine to line-item/claim-level reconciliation and case association,
+while retaining provenance and conservative `INSUFFICIENT_INFORMATION` behavior.

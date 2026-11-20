@@ -2,7 +2,8 @@
 
 ## Objective
 
-Establish a reproducible web-based research prototype for ingesting and organizing healthcare administrative documents before beginning model/classification experiments in Week 5.
+Establish a reproducible web-based research prototype for ingesting and organizing healthcare administrative documents
+before beginning model/classification experiments in Week 5.
 
 ## Implemented
 
@@ -26,7 +27,9 @@ Establish a reproducible web-based research prototype for ingesting and organizi
 
 ## Research Boundary
 
-The prototype does not yet perform document-type classification, semantic case association, or consumer explanation generation. Those are intentionally reserved for Weeks 5 onward so the research can evaluate alternative approaches against a stable ingestion and ground-truth foundation.
+The prototype does not yet perform document-type classification, semantic case association, or consumer explanation
+generation. Those are intentionally reserved for Weeks 5 onward so the research can evaluate alternative approaches
+against a stable ingestion and ground-truth foundation.
 
 ## Reproducibility Metadata
 
@@ -43,7 +46,9 @@ This metadata is intended to support repeatable experiments and final reporting.
 
 ## Privacy Boundary
 
-The current application is a research prototype. It displays a warning not to upload real patient health information. Development should use synthetic, public, or appropriately de-identified material unless the study receives the necessary authorization for other data.
+The current application is a research prototype. It displays a warning not to upload real patient health information.
+Development should use synthetic, public, or appropriately de-identified material unless the study receives the
+necessary authorization for other data.
 
 ## Week 5 Entry Criteria
 

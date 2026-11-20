@@ -3,6 +3,7 @@
 `apps/api/migrations/001_init.sql` is currently the canonical database schema.
 
 Core entities:
+
 - documents
 - document_pages
 - processing_runs

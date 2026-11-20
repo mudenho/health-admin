@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from text_extraction_baseline import _field_aliases, _normalize
@@ -28,7 +28,8 @@ class LayoutExtractionSample:
     fields: list[str]
 
 
-MONEY_HINTS = ("amount", "paid", "payment", "charge", "copay", "coinsurance", "deductible", "responsibility", "balance", "cost")
+MONEY_HINTS = ("amount", "paid", "payment", "charge", "copay", "coinsurance", "deductible", "responsibility", "balance",
+               "cost")
 DATE_HINTS = ("date", "deadline")
 MONEY_RE = re.compile(r"(?:\$\s*)?-?\d[\d,]*(?:\.\d{2})")
 DATE_RE = re.compile(r"\b(?:\d{1,2}/\d{1,2}/\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|[A-Za-z]{3,9}\s+\d{1,2},\s+\d{4})\b")
@@ -118,7 +119,8 @@ def _typed_fragment(field: str, text: str) -> str:
     return text[:180]
 
 
-def _candidate_score(field: str, label: tuple[float, float, float, float], cand_line: list[LayoutExtractionElement], relation: str) -> float:
+def _candidate_score(field: str, label: tuple[float, float, float, float], cand_line: list[LayoutExtractionElement],
+                     relation: str) -> float:
     lx1, ly1, lx2, ly2 = label
     cx1 = min(w.x1_normalized for w in cand_line)
     cy1 = min(w.y1_normalized for w in cand_line)
@@ -187,7 +189,8 @@ def _find_value(sample: LayoutExtractionSample, field: str) -> tuple[str, int | 
                 if ny1 - label_box[3] > 0.09:
                     break
                 # Candidate words in/near label's horizontal column.
-                near = [w for w in next_line if w.x2_normalized >= label_box[0] - 0.035 and w.x1_normalized <= label_box[2] + 0.10]
+                near = [w for w in next_line if
+                        w.x2_normalized >= label_box[0] - 0.035 and w.x1_normalized <= label_box[2] + 0.10]
                 if not near:
                     continue
                 text = _typed_fragment(field, _line_text(near))
@@ -208,7 +211,8 @@ def _find_value(sample: LayoutExtractionSample, field: str) -> tuple[str, int | 
     return raw, page, evidence, confidence
 
 
-def run_layout_extraction_baseline(samples: list[LayoutExtractionSample], configuration: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_layout_extraction_baseline(samples: list[LayoutExtractionSample],
+                                   configuration: dict[str, Any] | None = None) -> dict[str, Any]:
     predictions = []
     for sample in samples:
         for field in sample.fields:

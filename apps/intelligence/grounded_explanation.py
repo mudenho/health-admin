@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from multimodal_classifier import (
-    GeminiQuotaError,
-    GeminiTransientError,
     _extract_output_text,
     _parse_json_object,
     _request_json,
@@ -87,7 +85,8 @@ def _validate_output(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def generate_grounded_explanation(case: GroundedExplanationCase, configuration: dict[str, Any] | None = None) -> dict[str, Any]:
+def generate_grounded_explanation(case: GroundedExplanationCase, configuration: dict[str, Any] | None = None) -> dict[
+    str, Any]:
     cfg = dict(configuration or {})
     model = str(cfg.get("model") or os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite")
     timeout_seconds = int(cfg.get("request_timeout_seconds", 120))
@@ -135,7 +134,8 @@ def generate_grounded_explanation(case: GroundedExplanationCase, configuration: 
     }
 
 
-def run_grounded_explanations(cases: list[GroundedExplanationCase], configuration: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_grounded_explanations(cases: list[GroundedExplanationCase], configuration: dict[str, Any] | None = None) -> \
+dict[str, Any]:
     if not cases:
         raise ValueError("at least one explanation case is required")
     outputs = [generate_grounded_explanation(case, configuration) for case in cases]

@@ -7,7 +7,8 @@ Implemented components:
 - Layout samples loaded directly from `document_elements`
 - Spatial representation uses normalized word bounding boxes already produced by the parser
 - Same persisted metrics/results tables as the text baseline
-- Research UI adds an `EXP-002 layout preset` and dispatches each experiment to the correct runner based on `pipeline_name`
+- Research UI adds an `EXP-002 layout preset` and dispatches each experiment to the correct runner based on
+  `pipeline_name`
 
 Experiment registration preset:
 

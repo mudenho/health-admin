@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
-import re
-
 import numpy as np
+import re
+from dataclasses import dataclass
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -14,6 +12,7 @@ from sklearn.metrics import (
     precision_recall_fscore_support,
 )
 from sklearn.pipeline import Pipeline
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -65,9 +64,11 @@ def _validated_config(config: dict[str, Any] | None) -> dict[str, Any]:
             if key in config:
                 out[key] = config[key]
 
-    for key in ("ngram_min", "ngram_max", "max_features", "min_df", "random_state", "max_iter", "layout_rows", "layout_columns"):
+    for key in ("ngram_min", "ngram_max", "max_features", "min_df", "random_state", "max_iter", "layout_rows",
+                "layout_columns"):
         out[key] = int(out[key])
-    for key in ("sublinear_tf", "include_plain_text", "include_row_tokens", "include_column_tokens", "include_cell_tokens", "include_page_tokens"):
+    for key in ("sublinear_tf", "include_plain_text", "include_row_tokens", "include_column_tokens",
+                "include_cell_tokens", "include_page_tokens"):
         out[key] = bool(out[key])
 
     if out["ngram_min"] < 1 or out["ngram_max"] < out["ngram_min"]:
@@ -142,9 +143,9 @@ def _spatial_document(sample: LayoutSample, cfg: dict[str, Any]) -> str:
 
 
 def run_layout_baseline(
-    train_samples: list[LayoutSample],
-    eval_samples: list[LayoutSample],
-    config: dict[str, Any] | None = None,
+        train_samples: list[LayoutSample],
+        eval_samples: list[LayoutSample],
+        config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not train_samples:
         raise ValueError("development split has no training samples")

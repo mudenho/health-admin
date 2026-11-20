@@ -13,9 +13,10 @@ import (
 	"time"
 	"unicode"
 
+	"health-admin/apps/api/internal/intelligence"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"health-admin/apps/api/internal/intelligence"
 )
 
 const (
@@ -169,7 +170,98 @@ func (s *Server) getExplanationBenchmark(c *gin.Context) {
 	if locked.Valid {
 		out["final_test_locked_at"] = locked.Time
 	}
+	if attestation, ok := s.loadExplanationFinalTestAttestation(c, id); ok {
+		out["attestation"] = attestation
+	}
 	c.JSON(200, out)
+}
+
+func (s *Server) loadExplanationFinalTestAttestation(ctx context.Context, benchmarkID string) (gin.H, bool) {
+	var runID, selectedMethod, validationRunID, modelName, promptVersion, resultSHA, conclusion string
+	var caseCount, humanReviewCount, humanUnsupportedCount int
+	var support, coverage, unsupported, numeric, readability float64
+	var humanFactual, humanCompleteness, humanReadability float64
+	var lockedAt time.Time
+	err := s.db.QueryRowContext(ctx, `SELECT run_id,selected_method,validation_run_id,model_name,prompt_version,case_count,
+		evidence_support_rate,required_fact_coverage,unsupported_claim_rate,numeric_grounding_rate,avg_readability_grade,
+		human_review_count,human_avg_factual_correctness,human_avg_completeness,human_avg_readability,
+		human_unsupported_claim_count,result_sha256,conclusion,locked_at
+		FROM explanation_final_test_attestations WHERE benchmark_id=?`, benchmarkID).Scan(
+		&runID, &selectedMethod, &validationRunID, &modelName, &promptVersion, &caseCount,
+		&support, &coverage, &unsupported, &numeric, &readability,
+		&humanReviewCount, &humanFactual, &humanCompleteness, &humanReadability,
+		&humanUnsupportedCount, &resultSHA, &conclusion, &lockedAt,
+	)
+	if err != nil {
+		return nil, false
+	}
+	currentSHA, verifyErr := s.computeExplanationFinalTestFingerprint(ctx, benchmarkID)
+	integrityVerified := verifyErr == nil && strings.EqualFold(currentSHA, resultSHA)
+	return gin.H{
+		"run_id": runID, "selected_method": selectedMethod, "validation_run_id": validationRunID,
+		"model_name": modelName, "prompt_version": promptVersion, "case_count": caseCount,
+		"evidence_support_rate": support, "required_fact_coverage": coverage,
+		"unsupported_claim_rate": unsupported, "numeric_grounding_rate": numeric,
+		"avg_readability_grade": readability, "human_review_count": humanReviewCount,
+		"human_avg_factual_correctness": humanFactual, "human_avg_completeness": humanCompleteness,
+		"human_avg_readability": humanReadability, "human_unsupported_claim_count": humanUnsupportedCount,
+		"result_sha256": resultSHA, "conclusion": conclusion, "locked_at": lockedAt,
+		"integrity_verified": integrityVerified,
+	}, true
+}
+
+func (s *Server) computeExplanationFinalTestFingerprint(ctx context.Context, benchmarkID string) (string, error) {
+	var fingerprint string
+	err := s.db.QueryRowContext(ctx, `SELECT SHA2(CONCAT_WS('|',
+	         b.id,r.id,ms.selected_method,ms.validation_run_id,r.model_name,r.prompt_version,r.case_count,
+	         CAST(r.evidence_support_rate AS CHAR),CAST(r.required_fact_coverage AS CHAR),CAST(r.unsupported_claim_rate AS CHAR),
+	         CAST(r.numeric_grounding_rate AS CHAR),CAST(r.avg_readability_grade AS CHAR),
+	         (SELECT COUNT(*) FROM explanation_experiment_results er WHERE er.run_id=r.id AND er.reviewed_at IS NOT NULL),
+	         (SELECT CAST(AVG(er.human_factual_correctness) AS CHAR) FROM explanation_experiment_results er WHERE er.run_id=r.id),
+	         (SELECT CAST(AVG(er.human_completeness) AS CHAR) FROM explanation_experiment_results er WHERE er.run_id=r.id),
+	         (SELECT CAST(AVG(er.human_readability) AS CHAR) FROM explanation_experiment_results er WHERE er.run_id=r.id),
+	         (SELECT COUNT(*) FROM explanation_experiment_results er WHERE er.run_id=r.id AND er.human_unsupported_claims=1),
+	         (SELECT GROUP_CONCAT(CONCAT_WS('~',er.case_id,SHA2(CAST(er.output_json AS CHAR),256),er.human_factual_correctness,er.human_completeness,er.human_readability,er.human_unsupported_claims) ORDER BY er.case_id SEPARATOR '||') FROM explanation_experiment_results er WHERE er.run_id=r.id)
+	       ),256)
+	FROM explanation_benchmarks b
+	JOIN explanation_method_selection ms ON ms.benchmark_id=b.id
+	JOIN explanation_experiment_runs r ON r.id=b.final_test_run_id AND r.benchmark_id=b.id
+	WHERE b.id=? AND r.evaluation_split='TEST' AND r.status='COMPLETED'`, benchmarkID).Scan(&fingerprint)
+	return fingerprint, err
+}
+
+func (s *Server) ensureExplanationFinalTestAttestation(ctx context.Context, benchmarkID string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT IGNORE INTO explanation_final_test_attestations
+		(benchmark_id,run_id,selected_method,validation_run_id,model_name,prompt_version,case_count,
+		 evidence_support_rate,required_fact_coverage,unsupported_claim_rate,numeric_grounding_rate,avg_readability_grade,
+		 human_review_count,human_avg_factual_correctness,human_avg_completeness,human_avg_readability,
+		 human_unsupported_claim_count,result_sha256)
+		SELECT b.id,r.id,ms.selected_method,ms.validation_run_id,r.model_name,r.prompt_version,r.case_count,
+		       r.evidence_support_rate,r.required_fact_coverage,r.unsupported_claim_rate,r.numeric_grounding_rate,r.avg_readability_grade,
+		       (SELECT COUNT(*) FROM explanation_experiment_results er WHERE er.run_id=r.id AND er.reviewed_at IS NOT NULL),
+		       (SELECT AVG(er.human_factual_correctness) FROM explanation_experiment_results er WHERE er.run_id=r.id),
+		       (SELECT AVG(er.human_completeness) FROM explanation_experiment_results er WHERE er.run_id=r.id),
+		       (SELECT AVG(er.human_readability) FROM explanation_experiment_results er WHERE er.run_id=r.id),
+		       (SELECT COUNT(*) FROM explanation_experiment_results er WHERE er.run_id=r.id AND er.human_unsupported_claims=1),
+		       SHA2(CONCAT_WS('|',
+		         b.id,r.id,ms.selected_method,ms.validation_run_id,r.model_name,r.prompt_version,r.case_count,
+		         CAST(r.evidence_support_rate AS CHAR),CAST(r.required_fact_coverage AS CHAR),CAST(r.unsupported_claim_rate AS CHAR),
+		         CAST(r.numeric_grounding_rate AS CHAR),CAST(r.avg_readability_grade AS CHAR),
+		         (SELECT COUNT(*) FROM explanation_experiment_results er WHERE er.run_id=r.id AND er.reviewed_at IS NOT NULL),
+		         (SELECT CAST(AVG(er.human_factual_correctness) AS CHAR) FROM explanation_experiment_results er WHERE er.run_id=r.id),
+		         (SELECT CAST(AVG(er.human_completeness) AS CHAR) FROM explanation_experiment_results er WHERE er.run_id=r.id),
+		         (SELECT CAST(AVG(er.human_readability) AS CHAR) FROM explanation_experiment_results er WHERE er.run_id=r.id),
+		         (SELECT COUNT(*) FROM explanation_experiment_results er WHERE er.run_id=r.id AND er.human_unsupported_claims=1),
+		         (SELECT GROUP_CONCAT(CONCAT_WS('~',er.case_id,SHA2(CAST(er.output_json AS CHAR),256),er.human_factual_correctness,er.human_completeness,er.human_readability,er.human_unsupported_claims) ORDER BY er.case_id SEPARATOR '||') FROM explanation_experiment_results er WHERE er.run_id=r.id)
+		       ),256)
+		FROM explanation_benchmarks b
+		JOIN explanation_method_selection ms ON ms.benchmark_id=b.id
+		JOIN explanation_experiment_runs r ON r.id=b.final_test_run_id AND r.benchmark_id=b.id
+		WHERE b.id=? AND r.evaluation_split='TEST' AND r.status='COMPLETED' AND r.case_count > 0
+		  AND (SELECT COUNT(*) FROM explanation_experiment_results er WHERE er.run_id=r.id)=r.case_count
+		  AND (SELECT COUNT(*) FROM explanation_experiment_results er WHERE er.run_id=r.id AND er.reviewed_at IS NOT NULL)=r.case_count
+		  AND NOT EXISTS (SELECT 1 FROM explanation_final_test_attestations a WHERE a.benchmark_id=b.id)`, benchmarkID)
+	return err
 }
 
 func explanationCaseJSON(x explanationCase, includeContext bool) gin.H {
@@ -664,6 +756,10 @@ func (s *Server) getExplanationRun(c *gin.Context) {
 	if completed.Valid {
 		out["completed_at"] = completed.Time
 	}
+	if attestation, ok := s.loadExplanationFinalTestAttestation(c, benchmarkID); ok && attestation["run_id"] == runID {
+		out["attested"] = true
+		out["attestation"] = attestation
+	}
 	if status == "COMPLETED" {
 		rows, err := s.db.QueryContext(c, `SELECT r.id,c.case_key,c.scope,c.title,r.output_json,r.rendered_text,r.evidence_support_rate,r.required_fact_coverage,r.unsupported_claim_rate,r.numeric_grounding_rate,r.readability_grade,r.human_factual_correctness,r.human_completeness,r.human_readability,r.human_unsupported_claims,COALESCE(r.review_notes,''),r.reviewed_at FROM explanation_experiment_results r JOIN explanation_benchmark_cases c ON c.id=r.case_id WHERE r.run_id=? ORDER BY c.case_key`, runID)
 		if err != nil {
@@ -718,6 +814,22 @@ func (s *Server) reviewExplanationResult(c *gin.Context) {
 			return
 		}
 	}
+	var benchmarkID, runID, split string
+	if err := s.db.QueryRowContext(c, `SELECT er.benchmark_id,r.run_id,er.evaluation_split FROM explanation_experiment_results r JOIN explanation_experiment_runs er ON er.id=r.run_id WHERE r.id=?`, resultID).Scan(&benchmarkID, &runID, &split); err == sql.ErrNoRows {
+		c.JSON(404, gin.H{"error": "explanation result not found"})
+		return
+	} else if err != nil {
+		c.JSON(500, gin.H{"error": "failed to load explanation result", "detail": err.Error()})
+		return
+	}
+	if split == "TEST" {
+		var attested int
+		_ = s.db.QueryRowContext(c, `SELECT COUNT(*) FROM explanation_final_test_attestations WHERE run_id=?`, runID).Scan(&attested)
+		if attested > 0 {
+			c.JSON(409, gin.H{"error": "final explanation TEST is attested and human reviews are immutable"})
+			return
+		}
+	}
 	res, err := s.db.ExecContext(c, `UPDATE explanation_experiment_results SET human_factual_correctness=?,human_completeness=?,human_readability=?,human_unsupported_claims=?,review_notes=?,reviewed_at=NOW(6) WHERE id=?`, in.FactualCorrectness, in.Completeness, in.Readability, in.UnsupportedClaims, strings.TrimSpace(in.Notes), resultID)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "failed to save explanation review", "detail": err.Error()})
@@ -727,6 +839,12 @@ func (s *Server) reviewExplanationResult(c *gin.Context) {
 	if n == 0 {
 		c.JSON(404, gin.H{"error": "explanation result not found"})
 		return
+	}
+	if split == "TEST" {
+		if err := s.ensureExplanationFinalTestAttestation(c, benchmarkID); err != nil {
+			c.JSON(500, gin.H{"error": "review saved but final TEST attestation could not be created", "detail": err.Error()})
+			return
+		}
 	}
 	c.JSON(200, gin.H{"id": resultID, "reviewed": true})
 }
