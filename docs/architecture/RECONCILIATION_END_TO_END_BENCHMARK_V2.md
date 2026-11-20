@@ -47,7 +47,7 @@ The run is asynchronous and persisted in MySQL. Each PDF advances through:
 
 `INGESTION -> CLASSIFICATION -> EXTRACTION -> COMPLETED`
 
-Gemini `429` and `503` responses move the current job and run into explicit waiting states. Completed documents are not rerun. On API restart, in-flight local stages are returned to `PENDING`, while quota/provider waits resume when due.
+Gemini `429` and `503` responses move the current job and run into explicit waiting states. Completed documents are not rerun. Each pause schedules a direct wake-up, and a 15-second durable scheduler sweep atomically reclaims overdue waits using UTC timestamps. On API restart, in-flight local stages are returned to `PENDING` without changing their persisted stage, while overdue quota/provider waits are reclaimed and future waits are rescheduled.
 
 The first completed run for frozen v2 is treated as immutable. Any benchmark, prompt, scoring, or fixture change should be represented as a new benchmark version rather than silently overwriting v2.
 
@@ -58,3 +58,7 @@ v1 answers: **Do the deterministic pairing and reconciliation rules work when co
 v2 answers: **How much of that performance survives when the system must first understand real PDF surfaces and generate those canonical fields automatically?**
 
 The gap between v1 and v2 therefore measures upstream document-understanding error propagation into the patient-side reconciliation task.
+
+## Local intelligence service startup/restart handling
+
+The API and intelligence containers may become ready at slightly different times. A local transport failure to `intelligence:7002` (for example `connection refused` during Docker Compose startup) is treated as retriable infrastructure, not as a terminal benchmark/model failure. The current document keeps its persisted stage (`INGESTION`, `CLASSIFICATION`, or `EXTRACTION`), waits briefly, then is reclaimed by the same durable resume scheduler. Local transport retries do not advance Gemini/provider backoff counters. Runs that were previously marked `FAILED` by the old startup-race behavior are narrowly recovered on API startup only when their stored error matches the local `intelligence:7002` connection-refused signature.

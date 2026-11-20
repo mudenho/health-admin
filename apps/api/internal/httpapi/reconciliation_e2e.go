@@ -7,11 +7,15 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -389,7 +393,7 @@ func (s *Server) nextReconciliationE2EJob(ctx context.Context, runID string) (*r
 	var j reconciliationE2EJob
 	err := s.db.QueryRowContext(ctx, `SELECT j.id,j.run_id,j.document_id,d.document_key,d.role,d.filename,d.fixture_path,d.expected_document_type,j.status,j.stage,j.attempt_count,j.parser_source_type,j.parser_page_count,j.parser_layout_version,COALESCE(j.predicted_document_type,''),j.classification_confidence,j.classification_reason,j.classification_correct,j.extraction_predictions_json,j.canonical_fields_json,j.classification_gemini_file_name,j.classification_gemini_file_uri,j.classification_gemini_file_expires_at,j.extraction_gemini_file_name,j.extraction_gemini_file_uri,j.extraction_gemini_file_expires_at
         FROM reconciliation_e2e_document_jobs j JOIN reconciliation_e2e_documents d ON d.id=j.document_id
-        WHERE j.run_id=? AND j.status IN ('PENDING','WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER') AND (j.next_retry_at IS NULL OR j.next_retry_at<=NOW(6))
+        WHERE j.run_id=? AND j.status IN ('PENDING','WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER') AND (j.next_retry_at IS NULL OR j.next_retry_at<=UTC_TIMESTAMP(6))
         ORDER BY d.document_key LIMIT 1`, runID).Scan(&j.ID, &j.RunID, &j.DocumentID, &j.DocumentKey, &j.Role, &j.Filename, &j.FixturePath, &j.ExpectedDocumentType, &j.Status, &j.Stage, &j.AttemptCount, &j.ParserSourceType, &j.ParserPageCount, &j.ParserLayoutVersion, &j.PredictedDocumentType, &j.ClassificationConfidence, &j.ClassificationReason, &j.ClassificationCorrect, &j.ExtractionPredictionsJSON, &j.CanonicalFieldsJSON, &j.ClassificationFileName, &j.ClassificationFileURI, &j.ClassificationFileExpiresAt, &j.ExtractionFileName, &j.ExtractionFileURI, &j.ExtractionFileExpiresAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -411,7 +415,7 @@ func (s *Server) processOneReconciliationE2EJob(ctx context.Context, job reconci
 		_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_document_jobs SET status='INGESTING',started_at=COALESCE(started_at,NOW(6)),next_retry_at=NULL,last_error=NULL WHERE id=?`, job.ID)
 		parsed, parseErr := s.intel.Process(ctx, job.Filename, bytes.NewReader(pdfBytes))
 		if parseErr != nil {
-			return false, fmt.Errorf("ingest %s: %w", job.DocumentKey, parseErr)
+			return s.pauseReconciliationE2EJob(ctx, job, "INGESTION", fmt.Errorf("ingest %s: %w", job.DocumentKey, parseErr))
 		}
 		if _, err := s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_document_jobs SET status='PENDING',stage='CLASSIFICATION',parser_source_type=?,parser_page_count=?,parser_layout_version=?,last_error=NULL WHERE id=?`, parsed.SourceType, parsed.PageCount, parsed.LayoutVersion, job.ID); err != nil {
 			return false, err
@@ -500,7 +504,38 @@ func canonicalFieldsFromPredictions(predictions []intelligence.TextExtractionPre
 	return fields
 }
 
+func reconciliationE2EIntelligenceTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		var opErr *net.OpError
+		if errors.As(urlErr.Err, &opErr) && (opErr.Op == "dial" || errors.Is(opErr.Err, syscall.ECONNREFUSED) || errors.Is(opErr.Err, syscall.ECONNRESET)) {
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "intelligence:7002") && (strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "no such host"))
+}
+
 func (s *Server) pauseReconciliationE2EJob(ctx context.Context, job reconciliationE2EJob, stage string, cause error) (bool, error) {
+	// The API container can become ready before the local intelligence container.
+	// That is a local infrastructure condition, not a Gemini/model failure. Park the
+	// exact stage briefly and retry without increasing provider backoff counters.
+	if reconciliationE2EIntelligenceTransportError(cause) {
+		retryAt := time.Now().UTC().Add(5 * time.Second)
+		msg := truncateMultimodalError("intelligence service temporarily unavailable: " + cause.Error())
+		_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_document_jobs SET status='WAITING_FOR_PROVIDER',stage=?,attempt_count=GREATEST(attempt_count-1,0),next_retry_at=?,last_error=? WHERE id=?`, stage, retryAt, msg, job.ID)
+		_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_runs SET status='WAITING_FOR_PROVIDER',next_retry_at=?,last_error=?,completed_at=NULL WHERE id=?`, retryAt, msg, job.RunID)
+		s.scheduleReconciliationE2EResume(job.RunID, retryAt)
+		return true, nil
+	}
 	if d, msg, fileMeta, ok := multimodalQuotaRetry(cause); ok {
 		// If Gemini does not provide a meaningful retry delay, preserve scarce
 		// free-tier RPD by parking the benchmark until the next UTC quota day.
@@ -515,6 +550,7 @@ func (s *Server) pauseReconciliationE2EJob(ctx context.Context, job reconciliati
 			_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_document_jobs SET status='WAITING_FOR_QUOTA',stage='EXTRACTION',next_retry_at=?,last_error=?,extraction_gemini_file_name=?,extraction_gemini_file_uri=?,extraction_gemini_file_expires_at=? WHERE id=?`, retryAt, msg, fileMeta.Name, fileMeta.URI, fileMeta.ExpiresAt, job.ID)
 		}
 		_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_runs SET status='WAITING_FOR_QUOTA',next_retry_at=?,last_error=? WHERE id=?`, retryAt, msg, job.RunID)
+		s.scheduleReconciliationE2EResume(job.RunID, retryAt)
 		return true, nil
 	}
 	if d, msg, fileMeta, ok := multimodalTransientRetry(cause, max(1, job.AttemptCount+1)); ok {
@@ -539,6 +575,7 @@ func (s *Server) pauseReconciliationE2EJob(ctx context.Context, job reconciliati
 			_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_document_jobs SET status='WAITING_FOR_PROVIDER',stage='EXTRACTION',next_retry_at=?,last_error=?,extraction_gemini_file_name=?,extraction_gemini_file_uri=?,extraction_gemini_file_expires_at=? WHERE id=?`, retryAt, msg, fileMeta.Name, fileMeta.URI, fileMeta.ExpiresAt, job.ID)
 		}
 		_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_runs SET status='WAITING_FOR_PROVIDER',next_retry_at=?,last_error=? WHERE id=?`, retryAt, msg, job.RunID)
+		s.scheduleReconciliationE2EResume(job.RunID, retryAt)
 		return true, nil
 	}
 	return false, cause
@@ -880,42 +917,157 @@ func (s *Server) loadReconciliationE2EDocumentResults(ctx context.Context, runID
 	return out, rows.Err()
 }
 
-func (s *Server) resumeReconciliationE2ERuns() {
+func (s *Server) scheduleReconciliationE2EResume(runID string, retryAt time.Time) {
+	go func() {
+		delay := time.Until(retryAt)
+		if delay > 0 {
+			time.Sleep(delay + 500*time.Millisecond)
+		}
+		s.resumeDueReconciliationE2ERun(runID)
+	}()
+}
+
+// resumeDueReconciliationE2ERun atomically reclaims an overdue paused run.
+// The stage column is intentionally preserved, so a classification/extraction
+// retry resumes exactly where it stopped and completed documents are untouched.
+func (s *Server) resumeDueReconciliationE2ERun(runID string) {
 	ctx := context.Background()
-	_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_document_jobs SET status='PENDING' WHERE status IN ('INGESTING','CLASSIFYING','EXTRACTING')`)
-	_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_runs SET status='QUEUED' WHERE status='RUNNING'`)
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM reconciliation_e2e_runs WHERE status='QUEUED' OR (status IN ('WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER') AND (next_retry_at IS NULL OR next_retry_at<=NOW(6)))`)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `
+UPDATE reconciliation_e2e_runs
+SET status='QUEUED',next_retry_at=NULL
+WHERE id=?
+  AND status IN ('WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER')
+  AND next_retry_at IS NOT NULL
+  AND next_retry_at<=UTC_TIMESTAMP(6)`, runID)
+	if err != nil {
+		return
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return
+	}
+
+	if _, err = tx.ExecContext(ctx, `
+UPDATE reconciliation_e2e_document_jobs
+SET status='PENDING',next_retry_at=NULL
+WHERE run_id=?
+  AND status IN ('WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER')
+  AND next_retry_at IS NOT NULL
+  AND next_retry_at<=UTC_TIMESTAMP(6)`, runID); err != nil {
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		return
+	}
+	go s.processReconciliationE2ERun(context.Background(), runID)
+}
+
+func (s *Server) resumeReconciliationE2ERuns() {
+	// Let startup migrations/connections settle, matching the durable multimodal
+	// recovery path used elsewhere in the research workbench.
+	time.Sleep(750 * time.Millisecond)
+	ctx := context.Background()
+
+	// A process restart can strand a local in-flight stage. Returning it to
+	// PENDING preserves the stage itself, so work resumes at the same boundary.
+	_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_document_jobs SET status='PENDING' WHERE status IN ('INGESTING','CLASSIFYING','EXTRACTING')`)
+
+	// Compatibility recovery for runs failed by the pre-fix startup race: the API
+	// resumed before the intelligence container accepted connections, then marked
+	// the run terminal. Only this narrow local-transport signature is resurrected.
+	_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_runs SET status='QUEUED',completed_at=NULL,next_retry_at=NULL WHERE status='FAILED' AND completed_documents<total_documents AND LOWER(COALESCE(last_error,'')) LIKE '%intelligence:7002%' AND LOWER(COALESCE(last_error,'')) LIKE '%connection refused%'`)
+	_, _ = s.db.ExecContext(ctx, `UPDATE reconciliation_e2e_runs SET status='QUEUED' WHERE status='RUNNING'`)
+
+	rows, err := s.db.QueryContext(ctx, `SELECT id,status,next_retry_at FROM reconciliation_e2e_runs WHERE status IN ('QUEUED','WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER')`)
+	if err != nil {
+		return
+	}
+	type resumable struct {
+		id      string
+		status  string
+		retryAt sql.NullTime
+	}
+	var items []resumable
 	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil {
-			go s.processReconciliationE2ERun(context.Background(), id)
+		var item resumable
+		if rows.Scan(&item.id, &item.status, &item.retryAt) == nil {
+			items = append(items, item)
+		}
+	}
+	rows.Close()
+
+	for _, item := range items {
+		if item.status == "QUEUED" {
+			go s.processReconciliationE2ERun(context.Background(), item.id)
+			continue
+		}
+		var due int
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM reconciliation_e2e_runs WHERE id=? AND next_retry_at IS NOT NULL AND next_retry_at<=UTC_TIMESTAMP(6)`, item.id).Scan(&due)
+		if due > 0 {
+			s.resumeDueReconciliationE2ERun(item.id)
+			continue
+		}
+		if item.retryAt.Valid {
+			s.scheduleReconciliationE2EResume(item.id, item.retryAt.Time)
 		}
 	}
 }
 
 func (s *Server) runReconciliationE2EScheduler() {
-	ticker := time.NewTicker(30 * time.Second)
+	// Per-run timers provide prompt wake-ups. This sweep is the durable safety
+	// net for lost timers, API restarts, and overdue waits.
+	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
-	for range ticker.C {
-		ctx := context.Background()
-		rows, err := s.db.QueryContext(ctx, `SELECT id FROM reconciliation_e2e_runs WHERE status IN ('WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER','QUEUED') AND (next_retry_at IS NULL OR next_retry_at<=NOW(6))`)
-		if err != nil {
-			continue
+	for {
+		s.sweepDueReconciliationE2ERuns()
+		<-ticker.C
+	}
+}
+
+func (s *Server) sweepDueReconciliationE2ERuns() {
+	ctx := context.Background()
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id
+FROM reconciliation_e2e_runs
+WHERE status IN ('WAITING_FOR_QUOTA','WAITING_FOR_PROVIDER')
+  AND next_retry_at IS NOT NULL
+  AND next_retry_at<=UTC_TIMESTAMP(6)`)
+	if err != nil {
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
 		}
-		ids := []string{}
-		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				ids = append(ids, id)
-			}
+	}
+	rows.Close()
+	for _, id := range ids {
+		s.resumeDueReconciliationE2ERun(id)
+	}
+
+	// QUEUED is also swept as a restart safety net. processReconciliationE2ERun
+	// has an in-memory single-flight guard, so duplicate launches are harmless.
+	queuedRows, err := s.db.QueryContext(ctx, `SELECT id FROM reconciliation_e2e_runs WHERE status='QUEUED'`)
+	if err != nil {
+		return
+	}
+	ids = ids[:0]
+	for queuedRows.Next() {
+		var id string
+		if queuedRows.Scan(&id) == nil {
+			ids = append(ids, id)
 		}
-		rows.Close()
-		for _, id := range ids {
-			go s.processReconciliationE2ERun(context.Background(), id)
-		}
+	}
+	queuedRows.Close()
+	for _, id := range ids {
+		go s.processReconciliationE2ERun(context.Background(), id)
 	}
 }
