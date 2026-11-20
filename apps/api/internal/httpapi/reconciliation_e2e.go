@@ -636,6 +636,29 @@ func (s *Server) reconciliationE2EProgress(ctx context.Context, runID string) (g
 	return out, nil
 }
 
+func (s *Server) ensureReconciliationFinalTestAttestation(ctx context.Context, benchmarkID, runID string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT IGNORE INTO reconciliation_final_test_attestations
+        (benchmark_id,run_id,freeze_key,evaluation_mode,total_documents,scenario_count,scenario_pass_count,
+         classification_accuracy,extraction_presence_f1,extraction_normalized_value_accuracy,extraction_field_exact_accuracy,
+         pairing_top1_accuracy,no_match_abstention_accuracy,reconciliation_accuracy,end_to_end_scenario_accuracy,result_sha256)
+        SELECT b.id,r.id,b.method_freeze_key,COALESCE(p.evaluation_mode,'FINAL_TEST_FULL_PIPELINE'),r.total_documents,
+               (SELECT COUNT(*) FROM reconciliation_e2e_scenario_results sc WHERE sc.run_id=r.id),
+               (SELECT COUNT(*) FROM reconciliation_e2e_scenario_results sc WHERE sc.run_id=r.id AND sc.end_to_end_correct=1),
+               r.classification_accuracy,r.extraction_presence_f1,r.extraction_normalized_value_accuracy,r.extraction_field_exact_accuracy,
+               r.pairing_top1_accuracy,r.no_match_abstention_accuracy,r.reconciliation_accuracy,r.end_to_end_scenario_accuracy,
+               SHA2(CONCAT_WS('|',r.id,b.method_freeze_key,COALESCE(p.evaluation_mode,'FINAL_TEST_FULL_PIPELINE'),r.total_documents,
+                 CAST(r.classification_accuracy AS CHAR),CAST(r.extraction_presence_f1 AS CHAR),CAST(r.extraction_normalized_value_accuracy AS CHAR),
+                 CAST(r.extraction_field_exact_accuracy AS CHAR),CAST(r.pairing_top1_accuracy AS CHAR),CAST(r.no_match_abstention_accuracy AS CHAR),
+                 CAST(r.reconciliation_accuracy AS CHAR),CAST(r.end_to_end_scenario_accuracy AS CHAR),
+                 (SELECT COUNT(*) FROM reconciliation_e2e_scenario_results sc WHERE sc.run_id=r.id),
+                 (SELECT COUNT(*) FROM reconciliation_e2e_scenario_results sc WHERE sc.run_id=r.id AND sc.end_to_end_correct=1)),256)
+        FROM reconciliation_e2e_benchmarks b
+        JOIN reconciliation_e2e_runs r ON r.benchmark_id=b.id AND r.id=? AND r.status='COMPLETED'
+        LEFT JOIN reconciliation_e2e_run_provenance p ON p.run_id=r.id
+        WHERE b.id=? AND b.evaluation_role='FINAL_TEST'`, runID, benchmarkID)
+	return err
+}
+
 func (s *Server) getReconciliationE2EResults(c *gin.Context) {
 	runID := c.Param("id")
 	var benchmarkID, status string
@@ -658,6 +681,10 @@ func (s *Server) getReconciliationE2EResults(c *gin.Context) {
 		c.JSON(409, gin.H{"error": "end-to-end benchmark is not complete", "status": status})
 		return
 	}
+	if err := s.ensureReconciliationFinalTestAttestation(c, benchmarkID, runID); err != nil {
+		c.JSON(500, gin.H{"error": "failed to lock final TEST attestation", "detail": err.Error()})
+		return
+	}
 	scenarios, err := s.loadReconciliationE2EScenarioResults(c, runID)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "failed to load scenario results", "detail": err.Error()})
@@ -671,6 +698,12 @@ func (s *Server) getReconciliationE2EResults(c *gin.Context) {
 	out := gin.H{"run_id": runID, "benchmark_id": benchmarkID, "status": status, "total_documents": total, "completed_documents": completed, "metrics": metrics, "documents": docs, "scenarios": scenarios, "started_at": started.Time, "completed_at": finished.Time, "created_at": created, "evaluation_mode": evaluationMode}
 	if sourceRunID.Valid {
 		out["source_run_id"] = sourceRunID.String
+	}
+	var freezeKey, attestationMode, resultSHA, conclusion string
+	var attTotal, attScenarios, attPassed int
+	var lockedAt time.Time
+	if err := s.db.QueryRowContext(c, `SELECT freeze_key,evaluation_mode,total_documents,scenario_count,scenario_pass_count,result_sha256,conclusion,locked_at FROM reconciliation_final_test_attestations WHERE benchmark_id=? AND run_id=?`, benchmarkID, runID).Scan(&freezeKey, &attestationMode, &attTotal, &attScenarios, &attPassed, &resultSHA, &conclusion, &lockedAt); err == nil {
+		out["final_test_attestation"] = gin.H{"freeze_key": freezeKey, "evaluation_mode": attestationMode, "total_documents": attTotal, "scenario_count": attScenarios, "scenario_pass_count": attPassed, "result_sha256": resultSHA, "conclusion": conclusion, "locked_at": lockedAt}
 	}
 	c.JSON(200, out)
 }
