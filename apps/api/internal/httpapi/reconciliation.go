@@ -594,9 +594,11 @@ func buildEOBBillComparisons(eob, bill reconciliationDocument) []reconciliationC
 	out = append(out, compareTextField("provider_name", "Provider", "IDENTITY", eob, bill, []string{"provider_name"}, []string{"provider_name"}))
 	out = append(out, compareDateField("service_date", "Service date", "SERVICE", eob, bill, []string{"service_date"}, []string{"service_date"}))
 	out = append(out, compareMoneyField("billed_amount", "Billed amount vs total charges", "FINANCIAL", eob, bill, []string{"billed_amount"}, []string{"billed_amount"}))
-	out = append(out, compareMoneyField("insurance_payment", "Plan paid vs insurance payment", "FINANCIAL", eob, bill, []string{"plan_paid"}, []string{"insurance_payment"}))
+	out = append(out, compareReductionMoneyField("insurance_payment", "Plan paid vs insurance payment", "FINANCIAL", eob, bill, []string{"plan_paid"}, []string{"insurance_payment"}))
 	out = append(out, compareMoneyField("patient_balance", "Patient responsibility vs bill balance", "FINANCIAL", eob, bill, []string{"patient_responsibility"}, []string{"balance_due"}))
 	out = append(out, compareAdjustmentEquation(eob, bill))
+	out = append(out, compareBillLedgerEquation(bill))
+	out = append(out, compareEOBLedgerEquation(eob))
 	return out
 }
 
@@ -645,12 +647,58 @@ func compareDateField(key, label, category string, eob, bill reconciliationDocum
 		cmp.Rationale = "At least one service-date value could not be normalized safely."
 		return cmp
 	}
-	if ed.Equal(bd) {
+	delta := ed.Sub(bd)
+	if delta < 0 {
+		delta = -delta
+	}
+	days := int(math.Round(delta.Hours() / 24))
+	if days == 0 {
 		cmp.Status = "MATCH"
 		cmp.Rationale = "Service dates match exactly."
+	} else if days <= 1 {
+		cmp.Status = "MATCH"
+		cmp.Rationale = fmt.Sprintf("Service dates differ by %d day, within the episode-matching tolerance.", days)
 	} else {
 		cmp.Status = "MISMATCH"
-		cmp.Rationale = fmt.Sprintf("Service dates differ: %s vs %s.", ed.Format("2006-01-02"), bd.Format("2006-01-02"))
+		cmp.Rationale = fmt.Sprintf("Service dates differ by %d days: %s vs %s.", days, ed.Format("2006-01-02"), bd.Format("2006-01-02"))
+	}
+	return cmp
+}
+
+func compareReductionMoneyField(key, label, category string, eob, bill reconciliationDocument, eobNames, billNames []string) reconciliationComparison {
+	ef, eok := firstField(eob, eobNames)
+	bf, bok := firstField(bill, billNames)
+	cmp := baseComparison(key, label, category, ef, bf, eok, bok)
+	if !eok || !bok {
+		cmp.Status = "INSUFFICIENT_INFORMATION"
+		cmp.Rationale = "A comparable monetary value is not available on both documents."
+		return cmp
+	}
+	ev, eerr := parseMoney(ef.Value)
+	bv, berr := parseMoney(bf.Value)
+	if eerr != nil || berr != nil {
+		cmp.Status = "INSUFFICIENT_INFORMATION"
+		cmp.Rationale = "At least one monetary value could not be normalized safely."
+		return cmp
+	}
+
+	// Provider bills commonly encode insurer payments and contractual adjustments
+	// as negative credits while EOBs report the same concepts as positive amounts.
+	// Reconciliation compares the semantic reduction magnitude without rewriting the
+	// extracted value, preserving exact-transcription research evidence.
+	billMagnitude := math.Abs(bv)
+	d := math.Round((billMagnitude-ev)*100) / 100
+	cmp.Difference = &d
+	if math.Abs(d) <= 0.01 {
+		cmp.Status = "MATCH"
+		if bv < 0 {
+			cmp.Rationale = "The provider-bill credit magnitude matches the positive EOB amount to the cent; the negative sign is treated as ledger direction, not a contradictory value."
+		} else {
+			cmp.Rationale = "The provider-bill reduction magnitude matches the EOB amount to the cent."
+		}
+	} else {
+		cmp.Status = "MISMATCH"
+		cmp.Rationale = fmt.Sprintf("The provider-bill reduction magnitude differs from the EOB amount by $%.2f.", d)
 	}
 	return cmp
 }
@@ -720,14 +768,107 @@ func compareAdjustmentEquation(eob, bill reconciliationDocument) reconciliationC
 	eobAdjustment := math.Round((billed-allowed)*100) / 100
 	cmp.EOBValue = fmt.Sprintf("%.2f", eobAdjustment)
 	cmp.EOBEvidence = fmt.Sprintf("Derived from EOB billed amount %s minus allowed amount %s.", eobBilled.Value, eobAllowed.Value)
-	d := math.Round((adjustments-eobAdjustment)*100) / 100
+	adjustmentMagnitude := math.Abs(adjustments)
+	d := math.Round((adjustmentMagnitude-eobAdjustment)*100) / 100
 	cmp.Difference = &d
 	if math.Abs(d) <= 0.01 {
 		cmp.Status = "MATCH"
-		cmp.Rationale = "The provider adjustment equals the EOB billed-minus-allowed amount."
+		if adjustments < 0 {
+			cmp.Rationale = "The provider-bill adjustment credit magnitude equals the EOB billed-minus-allowed amount; the negative sign represents a balance reduction."
+		} else {
+			cmp.Rationale = "The provider adjustment magnitude equals the EOB billed-minus-allowed amount."
+		}
 	} else {
 		cmp.Status = "MISMATCH"
-		cmp.Rationale = fmt.Sprintf("The provider adjustment differs from the EOB billed-minus-allowed amount by $%.2f.", d)
+		cmp.Rationale = fmt.Sprintf("The provider adjustment magnitude differs from the EOB billed-minus-allowed amount by $%.2f.", d)
+	}
+	return cmp
+}
+
+func compareBillLedgerEquation(bill reconciliationDocument) reconciliationComparison {
+	billedField, billedOK := firstField(bill, []string{"billed_amount"})
+	adjustmentsField, adjustmentsOK := firstField(bill, []string{"adjustments"})
+	paymentField, paymentOK := firstField(bill, []string{"insurance_payment"})
+	balanceField, balanceOK := firstField(bill, []string{"balance_due"})
+
+	cmp := reconciliationComparison{
+		Key:      "bill_ledger_equation",
+		Label:    "Bill charges minus reductions vs balance due",
+		Category: "FINANCIAL",
+		Status:   "INSUFFICIENT_INFORMATION",
+	}
+	if billedOK {
+		cmp.BillField = billedField.Name + " - |" + adjustmentsField.Name + "| - |" + paymentField.Name + "|"
+		cmp.BillPage = billedField.PageNumber
+	}
+	if !billedOK || !adjustmentsOK || !paymentOK || !balanceOK {
+		cmp.Rationale = "Bill charges, adjustments, insurance payment, and balance due are not all available, so the provider ledger equation cannot be checked."
+		return cmp
+	}
+
+	billed, err1 := parseMoney(billedField.Value)
+	adjustments, err2 := parseMoney(adjustmentsField.Value)
+	payment, err3 := parseMoney(paymentField.Value)
+	balance, err4 := parseMoney(balanceField.Value)
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+		cmp.Rationale = "At least one value required for the provider ledger equation could not be normalized safely."
+		return cmp
+	}
+
+	derivedBalance := math.Round((billed-math.Abs(adjustments)-math.Abs(payment))*100) / 100
+	cmp.BillValue = fmt.Sprintf("%.2f", balance)
+	cmp.BillEvidence = fmt.Sprintf("Derived balance %.2f = billed %.2f - |adjustments %.2f| - |insurance payment %.2f|.", derivedBalance, billed, adjustments, payment)
+	d := math.Round((balance-derivedBalance)*100) / 100
+	cmp.Difference = &d
+	if math.Abs(d) <= 0.01 {
+		cmp.Status = "MATCH"
+		cmp.Rationale = "The medical-bill ledger balances after treating insurer payments and adjustments as reductions."
+	} else {
+		cmp.Status = "MISMATCH"
+		cmp.Rationale = fmt.Sprintf("The medical-bill balance due differs from the semantic ledger balance by $%.2f.", d)
+	}
+	return cmp
+}
+
+func compareEOBLedgerEquation(eob reconciliationDocument) reconciliationComparison {
+	allowedField, allowedOK := firstField(eob, []string{"allowed_amount"})
+	paidField, paidOK := firstField(eob, []string{"plan_paid"})
+	responsibilityField, responsibilityOK := firstField(eob, []string{"patient_responsibility"})
+
+	cmp := reconciliationComparison{
+		Key:      "eob_ledger_equation",
+		Label:    "EOB allowed minus plan paid vs patient responsibility",
+		Category: "FINANCIAL",
+		Status:   "INSUFFICIENT_INFORMATION",
+	}
+	if allowedOK {
+		cmp.EOBField = allowedField.Name + " - " + paidField.Name
+		cmp.EOBPage = allowedField.PageNumber
+	}
+	if !allowedOK || !paidOK || !responsibilityOK {
+		cmp.Rationale = "Allowed amount, plan paid, and patient responsibility are not all available, so the EOB ledger equation cannot be checked."
+		return cmp
+	}
+
+	allowed, err1 := parseMoney(allowedField.Value)
+	paid, err2 := parseMoney(paidField.Value)
+	responsibility, err3 := parseMoney(responsibilityField.Value)
+	if err1 != nil || err2 != nil || err3 != nil {
+		cmp.Rationale = "At least one value required for the EOB ledger equation could not be normalized safely."
+		return cmp
+	}
+
+	derivedResponsibility := math.Round((allowed-paid)*100) / 100
+	cmp.EOBValue = fmt.Sprintf("%.2f", responsibility)
+	cmp.EOBEvidence = fmt.Sprintf("Derived patient responsibility %.2f = allowed %.2f - plan paid %.2f.", derivedResponsibility, allowed, paid)
+	d := math.Round((responsibility-derivedResponsibility)*100) / 100
+	cmp.Difference = &d
+	if math.Abs(d) <= 0.01 {
+		cmp.Status = "MATCH"
+		cmp.Rationale = "The EOB ledger is internally consistent."
+	} else {
+		cmp.Status = "MISMATCH"
+		cmp.Rationale = fmt.Sprintf("The EOB patient responsibility differs from allowed amount minus plan paid by $%.2f.", d)
 	}
 	return cmp
 }

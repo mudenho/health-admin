@@ -62,3 +62,10 @@ The gap between v1 and v2 therefore measures upstream document-understanding err
 ## Local intelligence service startup/restart handling
 
 The API and intelligence containers may become ready at slightly different times. A local transport failure to `intelligence:7002` (for example `connection refused` during Docker Compose startup) is treated as retriable infrastructure, not as a terminal benchmark/model failure. The current document keeps its persisted stage (`INGESTION`, `CLASSIFICATION`, or `EXTRACTION`), waits briefly, then is reclaimed by the same durable resume scheduler. Local transport retries do not advance Gemini/provider backoff counters. Runs that were previously marked `FAILED` by the old startup-race behavior are narrowly recovered on API startup only when their stored error matches the local `intelligence:7002` connection-refused signature.
+
+
+## v4 signed-reduction reconciliation refinement
+
+The v3 rule-only E2E evaluation exposed a representation mismatch rather than an extraction error: the synthetic provider bills encode insurer payments and contractual adjustments as negative ledger credits, while EOBs report the same semantic amounts as positive values. v4 therefore preserves exact extracted signs but reconciles those fields by reduction magnitude. It also checks the provider ledger (`billed - |adjustments| - |insurance_payment| = balance_due`) and EOB ledger (`allowed - plan_paid = patient_responsibility`) explicitly. A one-day service-date offset is reported as within episode tolerance rather than as a reconciliation diagnostic mismatch.
+
+Research-history rule: v1/v2/v3 benchmark records and completed runs remain immutable. Canonical benchmark v3 and paired-PDF benchmark v4 are new frozen versions. The paired-PDF v4 evaluation may reuse a compatible completed upstream document-understanding run with zero model calls, isolating reconciliation-rule effects.

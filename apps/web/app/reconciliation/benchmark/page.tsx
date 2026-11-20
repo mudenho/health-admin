@@ -57,7 +57,7 @@ export default function ReconciliationBenchmarkPage(){
  const run=detail?.latest_run
  return <main className="shell">
   <div className="top"><div><div className="eyebrow">Health Admin · Reconciliation research</div><h1 className="title">Canonical Pairing Benchmark</h1><div className="muted"><a className="link" href="/reconciliation">Reconciliation</a> · <a className="link" href="/reconciliation/end-to-end">End-to-end benchmark</a> · <a className="link" href="/research">Research</a> · <a className="link" href="/">Documents</a></div></div></div>
-  <div className="warning"><b>Benchmark scope:</b> these controlled synthetic structured records isolate episode-pairing and reconciliation rules from upstream extraction error. v2 holds the v1 cases constant and evaluates the new equation-based reconciliation rules. It is not evidence of end-to-end production accuracy.</div>
+  <div className="warning"><b>Benchmark scope:</b> these controlled synthetic structured records isolate episode-pairing and reconciliation rules from upstream extraction error. Later frozen versions preserve prior results while testing rule refinements; v3 mirrors provider-ledger sign conventions seen in the paired-PDF extraction outputs. It is not evidence of end-to-end production accuracy.</div>
   {error&&<div className="warning" style={{marginTop:16}}>{error}</div>}
 
   <section className="card">
