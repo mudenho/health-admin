@@ -8,10 +8,9 @@ import (
 	"net/http"
 	"time"
 
-	"health-admin/apps/api/internal/intelligence"
-
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"health-admin/apps/api/internal/intelligence"
 )
 
 func (s *Server) runExtractionFinalTest(c *gin.Context) {

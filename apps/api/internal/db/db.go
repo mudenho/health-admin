@@ -4,11 +4,10 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	_ "github.com/go-sql-driver/mysql"
 	"sort"
 	"strings"
 	"time"
-
-	_ "github.com/go-sql-driver/mysql"
 )
 
 //go:embed migrations/*.sql

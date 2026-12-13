@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import numpy as np
 from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -11,7 +13,6 @@ from sklearn.metrics import (
     precision_recall_fscore_support,
 )
 from sklearn.pipeline import Pipeline
-from typing import Any
 
 
 @dataclass(frozen=True)
@@ -61,9 +62,9 @@ def _validated_config(config: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def run_text_baseline(
-        train_samples: list[TextSample],
-        eval_samples: list[TextSample],
-        config: dict[str, Any] | None = None,
+    train_samples: list[TextSample],
+    eval_samples: list[TextSample],
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not train_samples:
         raise ValueError("development split has no training samples")

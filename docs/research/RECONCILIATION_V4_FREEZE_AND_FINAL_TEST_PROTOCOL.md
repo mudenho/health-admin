@@ -14,19 +14,15 @@ The selected reconciliation method is frozen as:
 - Canonical development benchmark: `health-admin-reconciliation-v3`
 - Paired-PDF development benchmark: `health-admin-reconciliation-v4`
 
-The method was selected after both frozen development benchmarks reached 100% on their designed cases. Those scores are
-method-selection/development evidence, not held-out final accuracy.
+The method was selected after both frozen development benchmarks reached 100% on their designed cases. Those scores are method-selection/development evidence, not held-out final accuracy.
 
-Any later change to schema mapping, pairing weights/thresholds, date tolerance, signed-reduction semantics, financial
-equations, model ID, prompt contract, or scoring logic requires a new method version. The v4 freeze is never
-overwritten.
+Any later change to schema mapping, pairing weights/thresholds, date tolerance, signed-reduction semantics, financial equations, model ID, prompt contract, or scoring logic requires a new method version. The v4 freeze is never overwritten.
 
 ## Held-out final TEST
 
 The final TEST is registered as `health-admin-reconciliation-final-test · test-v1`.
 
-It contains 16 new synthetic PDFs forming eight new scenarios. The TEST extends beyond the development cases with the
-following challenge types:
+It contains 16 new synthetic PDFs forming eight new scenarios. The TEST extends beyond the development cases with the following challenge types:
 
 1. zero insurer payment;
 2. aggregated/multiple provider adjustments;
@@ -42,17 +38,13 @@ The PDFs contain no real PHI.
 ## Locking rules
 
 - Expectations are persisted before execution.
-- Every frozen TEST PDF has a persisted SHA-256 fingerprint; the API verifies the embedded bytes against that
-  fingerprint before creating the run.
+- Every frozen TEST PDF has a persisted SHA-256 fingerprint; the API verifies the embedded bytes against that fingerprint before creating the run.
 - The UI/API seal fixture PDFs, expected fields, pair labels, and expected outcomes until the TEST completes.
 - Prior upstream outputs cannot be reused.
-- The final TEST permits exactly one run record. A database row lock (`SELECT ... FOR UPDATE`) makes this invariant
-  concurrency-safe even if two start requests arrive simultaneously.
-- Provider quota/capacity pauses and local-service startup recovery resume the same run; they do not create another
-  attempt.
+- The final TEST permits exactly one run record. A database row lock (`SELECT ... FOR UPDATE`) makes this invariant concurrency-safe even if two start requests arrive simultaneously.
+- Provider quota/capacity pauses and local-service startup recovery resume the same run; they do not create another attempt.
 - A completed or terminally failed final TEST cannot be restarted as a second run under v4.
-- No post-TEST tuning is allowed under v4. Any follow-on work must be a separately versioned method and separately
-  labeled evaluation.
+- No post-TEST tuning is allowed under v4. Any follow-on work must be a separately versioned method and separately labeled evaluation.
 
 ## Metrics reported after completion
 
@@ -65,5 +57,4 @@ The PDFs contain no real PHI.
 - reconciliation accuracy;
 - end-to-end scenario accuracy.
 
-Per-scenario rule diagnostics remain available after completion to support interpretation, but they must not be used to
-revise v4 and rerun the same TEST.
+Per-scenario rule diagnostics remain available after completion to support interpretation, but they must not be used to revise v4 and rerun the same TEST.

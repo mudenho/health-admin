@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +17,7 @@ from multimodal_classifier import (
     _wait_for_gemini_file,
     _debug,
 )
+import urllib.request
 
 PROMPT_VERSION_V1 = "health-admin-structured-extraction-v1"
 PROMPT_VERSION_V2 = "health-admin-structured-extraction-v2-schema-constrained"
@@ -107,11 +107,11 @@ def _prompt(document_type: str, fields: list[str], prompt_version: str) -> str:
 
 
 def extract_pdf_with_gemini(
-        sample: MultimodalExtractionSample,
-        model: str,
-        api_key: str,
-        timeout_seconds: int,
-        prompt_version: str = PROMPT_VERSION_V1,
+    sample: MultimodalExtractionSample,
+    model: str,
+    api_key: str,
+    timeout_seconds: int,
+    prompt_version: str = PROMPT_VERSION_V1,
 ) -> dict[str, Any]:
     if not api_key:
         raise ValueError("GEMINI_API_KEY is not configured")
@@ -147,8 +147,7 @@ def extract_pdf_with_gemini(
                 "role": "user",
                 "parts": [
                     {"text": _prompt(sample.document_type, sample.fields, prompt_version)},
-                    {"file_data": {"mime_type": file_info.get("mime_type") or "application/pdf",
-                                   "file_uri": file_info["uri"]}},
+                    {"file_data": {"mime_type": file_info.get("mime_type") or "application/pdf", "file_uri": file_info["uri"]}},
                 ],
             }],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
@@ -227,8 +226,7 @@ def extract_pdf_with_gemini(
     return {"predictions": predictions, "usage": usage}
 
 
-def run_multimodal_extraction(samples: list[MultimodalExtractionSample], configuration: dict[str, Any] | None = None) -> \
-dict[str, Any]:
+def run_multimodal_extraction(samples: list[MultimodalExtractionSample], configuration: dict[str, Any] | None = None) -> dict[str, Any]:
     if not samples:
         raise ValueError("evaluation split has no samples")
     cfg = dict(configuration or {})

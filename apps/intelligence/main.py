@@ -1,12 +1,12 @@
+from io import BytesIO
+from fastapi import FastAPI, File, HTTPException, UploadFile
 import fitz
 import pytesseract
-import re
-from PIL import Image
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from io import BytesIO
-from pydantic import BaseModel, Field
 from pytesseract import Output
+from PIL import Image
+from pydantic import BaseModel, Field
 from typing import Any
+import re
 
 from baseline import TextSample, run_text_baseline
 from layout_baseline import LayoutElement, LayoutSample, run_layout_baseline
@@ -427,7 +427,6 @@ def classify_multimodal_zero_shot(request: MultimodalClassificationRequest):
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-
 # EXP-004: deterministic text-only structured extraction baseline.
 from text_extraction_baseline import ExtractionPage, ExtractionSample, run_text_extraction_baseline
 
@@ -461,7 +460,6 @@ def extract_text_baseline(request: TextExtractionBaselineRequest):
         for s in request.eval_samples
     ]
     return run_text_extraction_baseline(samples, request.configuration)
-
 
 # EXP-005: deterministic layout-aware structured extraction baseline.
 from layout_extraction_baseline import LayoutExtractionElement, LayoutExtractionSample, run_layout_extraction_baseline
@@ -503,7 +501,6 @@ def extract_layout_baseline(request: LayoutExtractionBaselineRequest):
         for s in request.eval_samples
     ]
     return run_layout_extraction_baseline(samples, request.configuration)
-
 
 # EXP-006: zero-shot multimodal structured extraction.
 from multimodal_extraction import MultimodalExtractionSample, run_multimodal_extraction
@@ -554,7 +551,6 @@ def extract_multimodal_zero_shot(request: MultimodalExtractionRequest):
         }) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-
 
 # Plain-language explanation experiment: grounded generation over frozen structured evidence.
 from grounded_explanation import GroundedExplanationCase, run_grounded_explanations

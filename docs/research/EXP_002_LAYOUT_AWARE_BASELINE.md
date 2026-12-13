@@ -2,8 +2,7 @@
 
 ## Purpose
 
-EXP-002 tests whether explicit word-position information improves healthcare administrative document classification over
-the corrected text-only baseline (EXP-001B).
+EXP-002 tests whether explicit word-position information improves healthcare administrative document classification over the corrected text-only baseline (EXP-001B).
 
 ## Controlled comparison
 
@@ -48,17 +47,13 @@ These tokens are included in the TF-IDF representation and classified with class
 
 ## Why this baseline comes before LayoutLM
 
-The corpus is intentionally small (30 DEVELOPMENT documents). Fine-tuning a deep pretrained layout model at this stage
-would introduce substantial pretrained-model effects and make it difficult to attribute performance changes specifically
-to layout. EXP-002 therefore isolates spatial information while keeping the model family close to EXP-001B.
+The corpus is intentionally small (30 DEVELOPMENT documents). Fine-tuning a deep pretrained layout model at this stage would introduce substantial pretrained-model effects and make it difficult to attribute performance changes specifically to layout. EXP-002 therefore isolates spatial information while keeping the model family close to EXP-001B.
 
 A later experiment may evaluate a pretrained multimodal/layout model as a separate method.
 
 ## Hypothesis
 
-Layout-aware features will improve macro-F1 and, in particular, CLAIM_DENIAL recall on unseen template families because
-denial notices often communicate their administrative role through structured headings, decision blocks, outcome tables,
-and appeal sections whose relationships are weakened when the document is flattened to text.
+Layout-aware features will improve macro-F1 and, in particular, CLAIM_DENIAL recall on unseen template families because denial notices often communicate their administrative role through structured headings, decision blocks, outcome tables, and appeal sections whose relationships are weakened when the document is flattened to text.
 
 ## Primary comparison
 

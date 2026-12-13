@@ -3,7 +3,6 @@
 EXP-006B is a controlled refinement of EXP-006.
 
 ## Constant factors
-
 - Frozen benchmark: `health-admin-extraction-v1`
 - Evaluation split: VALIDATION only
 - Primary classes: CLAIM_DENIAL, EOB, MEDICAL_BILL
@@ -15,15 +14,10 @@ EXP-006B is a controlled refinement of EXP-006.
 - TEST remains locked.
 
 ## Experimental variable
-
 Only the prompt/output contract changes. Prompt version:
 `health-admin-structured-extraction-v2-schema-constrained`.
 
-The revised contract requires exact transcription, deterministic normalization, `Yes`/`No` rather than boolean literals,
-ISO dates, two-decimal money, exact identifiers, no paraphrase/expansion for names and free text, table row+column
-binding, and ABSENT rather than guessing ambiguous values.
+The revised contract requires exact transcription, deterministic normalization, `Yes`/`No` rather than boolean literals, ISO dates, two-decimal money, exact identifiers, no paraphrase/expansion for names and free text, table row+column binding, and ABSENT rather than guessing ambiguous values.
 
 ## Research question
-
-Does stricter schema and normalization discipline improve exact field-value accuracy while preserving the high presence
-detection achieved by EXP-006?
+Does stricter schema and normalization discipline improve exact field-value accuracy while preserving the high presence detection achieved by EXP-006?

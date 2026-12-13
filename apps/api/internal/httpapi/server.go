@@ -12,13 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"health-admin/apps/api/internal/config"
 	"health-admin/apps/api/internal/intelligence"
 	"health-admin/apps/api/internal/models"
 	"health-admin/apps/api/internal/storage"
-
-	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 )
 
 type Server struct {

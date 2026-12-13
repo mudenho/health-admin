@@ -2,9 +2,7 @@
 
 ## Purpose
 
-Experiment 001 establishes the simplest meaningful document-classification baseline before layout-aware or multimodal
-methods are introduced. It answers a narrow question: how well can healthcare administrative document type be predicted
-using only the extracted text?
+Experiment 001 establishes the simplest meaningful document-classification baseline before layout-aware or multimodal methods are introduced. It answers a narrow question: how well can healthcare administrative document type be predicted using only the extracted text?
 
 ## Research taxonomy
 
@@ -27,19 +25,13 @@ A document is eligible for an experiment only when:
 ## Split protocol
 
 ### DEVELOPMENT
-
-Used to fit the TF-IDF vocabulary and Logistic Regression classifier. It must contain at least two document classes. The
-final dataset should contain representative examples of all target classes.
+Used to fit the TF-IDF vocabulary and Logistic Regression classifier. It must contain at least two document classes. The final dataset should contain representative examples of all target classes.
 
 ### VALIDATION
-
-Used for baseline evaluation while methods, features, thresholds, and configurations are still being selected. Week 5
-runs evaluate this split by default.
+Used for baseline evaluation while methods, features, thresholds, and configurations are still being selected. Week 5 runs evaluate this split by default.
 
 ### TEST
-
-Reserved for final evaluation after the method has been selected. Do not repeatedly inspect test failures and modify the
-method based on them.
+Reserved for final evaluation after the method has been selected. Do not repeatedly inspect test failures and modify the method based on them.
 
 ## Baseline model
 
@@ -83,8 +75,7 @@ The system persists:
 - actual human label;
 - dataset split and sample counts.
 
-Macro F1 is especially important because it gives each document class equal weight rather than allowing the largest
-class to dominate the result.
+Macro F1 is especially important because it gives each document class equal weight rather than allowing the largest class to dominate the result.
 
 ## Running the experiment
 
@@ -119,7 +110,4 @@ Therefore it becomes the control condition for later layout-aware and multimodal
 
 ## Interpretation
 
-A strong text-only score would show that document vocabulary alone carries substantial class information. A material
-improvement from a later layout-aware method would provide evidence that spatial/document structure contributes
-additional information beyond OCR/native text. Failure analysis should therefore focus not only on overall accuracy but
-also on which document types are confused and why.
+A strong text-only score would show that document vocabulary alone carries substantial class information. A material improvement from a later layout-aware method would provide evidence that spatial/document structure contributes additional information beyond OCR/native text. Failure analysis should therefore focus not only on overall accuracy but also on which document types are confused and why.

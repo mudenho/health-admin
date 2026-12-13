@@ -1,7 +1,6 @@
 # Research Datasets
 
-Store dataset manifests and version notes here. The database is the system of record for dataset membership and
-train/validation/test splits.
+Store dataset manifests and version notes here. The database is the system of record for dataset membership and train/validation/test splits.
 
 Recommended local structure:
 
