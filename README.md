@@ -243,3 +243,19 @@ See `docs/research/PLAIN_LANGUAGE_EXPLANATION_PROTOCOL.md` and `docs/architectur
 ## Explanation final TEST attestation
 
 Migration `026_explanation_final_test_attestation.sql` closes the explanation study after the single TEST run has completed and every TEST output has a saved human review. It creates a SHA-256 research attestation over the frozen method, automated metrics, exact per-case outputs, and human review values. The attested TEST run, reviews, and selected method are then frozen by the research API/state machine. The SHA-256 attestation is recomputed on read to make out-of-band database changes detectable. The explanation research UI displays the fingerprint, integrity status, and final human scores read-only. See `docs/research/EXPLANATION_FINAL_TEST_CLOSURE.md`.
+
+### Integrated prototype: compare explanation methods
+
+Open `/prototype`, choose a completed synthetic benchmark case, and go to section 6.
+- **Deterministic** loads automatically using `GET .../plain-language-explanation` (no Gemini call).
+- **Grounded Gemini** uses `POST .../plain-language-explanation` only after clicking **Generate Gemini explanation**. It uses the existing intelligence service, model `gemini-3.5-flash-lite`, and the selected `health-admin-grounded-explanation-v1` prompt. It receives the stored case facts, not the PDFs or expected labels.
+- Both modes use the same completed reconciliation evidence and return `evaluation_mode: DEMO_ONLY`. The page retains successful results by run, case and method until reload; switching methods does not spend additional model calls. Failed requests can be retried explicitly. The stored case verdict remains fixed.
+- Demo safeguards enforce required evidence references, recognized numeric tokens and approved next-action IDs. The action text and caveat are controlled by the backend. The original automated evaluation metrics are displayed as diagnostics, not proof of semantic factual correctness. No research benchmark, selected method, or final-test attestation is changed or rerun.
+
+Update the existing deployment (keep `.env`, MySQL data and storage volumes):
+
+```bash
+docker compose up -d --build api web
+```
+
+The existing intelligence container must be running with a valid `GEMINI_API_KEY`. No migration or new Python dependency is required. For the full backend tests, run `go test ./internal/httpapi` inside `apps/api` with dependencies available.

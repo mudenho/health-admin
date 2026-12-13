@@ -141,6 +141,7 @@ func (s *Server) Router() *gin.Engine {
 	v1.PUT("/explanation-results/:id/review", s.reviewExplanationResult)
 	v1.GET("/reconciliations/:id/plain-language-explanation", s.getReconciliationPlainLanguageExplanation)
 	v1.GET("/reconciliation-e2e-runs/:id/scenarios/:scenario_key/plain-language-explanation", s.getReconciliationE2EScenarioPlainLanguageExplanation)
+	v1.POST("/reconciliation-e2e-runs/:id/scenarios/:scenario_key/plain-language-explanation", s.getReconciliationE2EScenarioPlainLanguageExplanation)
 	return r
 }
 

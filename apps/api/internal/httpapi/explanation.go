@@ -1035,7 +1035,7 @@ func (s *Server) getReconciliationE2EScenarioPlainLanguageExplanation(c *gin.Con
 	scenarioKey := c.Param("scenario_key")
 	var pair, overall string
 	var comparisonsJSON []byte
-	if err := s.db.QueryRowContext(c, `SELECT actual_pair_status,actual_overall_status,comparisons_json FROM reconciliation_e2e_scenario_results WHERE run_id=? AND scenario_key=?`, runID, scenarioKey).Scan(&pair, &overall, &comparisonsJSON); err == sql.ErrNoRows {
+	if err := s.db.QueryRowContext(c, `SELECT sr.actual_pair_status,sr.actual_overall_status,sr.comparisons_json FROM reconciliation_e2e_scenario_results sr JOIN reconciliation_e2e_runs r ON r.id=sr.run_id WHERE sr.run_id=? AND sr.scenario_key=? AND r.status='COMPLETED'`, runID, scenarioKey).Scan(&pair, &overall, &comparisonsJSON); err == sql.ErrNoRows {
 		c.JSON(404, gin.H{"error": "scenario result not found"})
 		return
 	} else if err != nil {
@@ -1043,31 +1043,99 @@ func (s *Server) getReconciliationE2EScenarioPlainLanguageExplanation(c *gin.Con
 		return
 	}
 	comparisons := []reconciliationComparison{}
-	_ = json.Unmarshal(comparisonsJSON, &comparisons)
+	if err := json.Unmarshal(comparisonsJSON, &comparisons); err != nil {
+		c.JSON(500, gin.H{"error": "failed to decode stored comparison evidence"})
+		return
+	}
+	x := prototypeExplanationCase(runID, scenarioKey, pair, overall, comparisons)
+	method := "DETERMINISTIC_V1"
+	model := "deterministic-template"
+	prompt := ""
+	out := deterministicExplanation(x)
+	if c.Request.Method == "POST" {
+		method = "GEMINI_GROUNDED_V1"
+		model = explanationModelName
+		prompt = explanationPromptVersion
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 130*time.Second)
+		defer cancel()
+		resp, err := s.intel.RunGroundedExplanations(ctx, intelligence.GroundedExplanationRequest{
+			Cases:         []intelligence.GroundedExplanationCase{{CaseID: x.ID, Scope: x.Scope, Title: x.Title, Context: explanationContextMap(x.Context), RequiredFactIDs: x.RequiredFactIDs, AllowedActionIDs: x.AllowedActionIDs}},
+			Configuration: map[string]any{"model": model, "request_timeout_seconds": 120, "prompt_version": prompt},
+		})
+		if err != nil {
+			status, message := 502, "Gemini explanation unavailable. Try again or use the deterministic method."
+			if e, ok := err.(*intelligence.HTTPError); ok && (e.StatusCode == 429 || e.StatusCode == 503) {
+				status = e.StatusCode
+				message = "Gemini quota or provider temporarily unavailable. Try later or use the deterministic method."
+			}
+			if ctx.Err() == context.DeadlineExceeded {
+				status, message = 504, "Gemini explanation timed out. Try again or use the deterministic method."
+			}
+			c.JSON(status, gin.H{"error": message})
+			return
+		}
+		if resp == nil || resp.Method != method || resp.Model != model || resp.PromptVersion != prompt || len(resp.Results) != 1 || resp.Results[0].CaseID != x.ID || resp.Results[0].Model != model || resp.Results[0].PromptVersion != prompt {
+			c.JSON(502, gin.H{"error": "Gemini returned unexpected explanation metadata. No explanation was displayed."})
+			return
+		}
+		b, err := json.Marshal(resp.Results[0].Output)
+		if err != nil {
+			c.JSON(502, gin.H{"error": "Invalid Gemini explanation output"})
+			return
+		}
+		out = explanationOutput{}
+		if err := json.Unmarshal(b, &out); err != nil {
+			c.JSON(502, gin.H{"error": "Invalid Gemini explanation output"})
+			return
+		}
+		if err := validatePrototypeExplanation(x, &out); err != nil {
+			c.JSON(422, gin.H{"error": "Gemini output did not pass the demo grounding checks: " + err.Error() + ". Try again or use the deterministic method."})
+			return
+		}
+	}
+	m := evaluateExplanation(x, out)
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, gin.H{"run_id": runID, "scenario_key": scenarioKey, "method": method, "model": model, "prompt_version": prompt, "evaluation_mode": "DEMO_ONLY", "output": out, "metrics": gin.H{"evidence_support_rate": m.EvidenceSupportRate, "required_fact_coverage": m.RequiredFactCoverage, "unsupported_claim_rate": m.UnsupportedClaimRate, "numeric_grounding_rate": m.NumericGroundingRate, "readability_grade": m.ReadabilityGrade}})
+}
+
+// The integrated demo reads existing evidence, never experiment ground truth or writes.
+// Both methods receive the same context, independently of the frozen explanation TEST.
+func prototypeExplanationCase(runID, scenarioKey, pair, overall string, comparisons []reconciliationComparison) explanationCase {
 	facts := []explanationFact{
 		{ID: "case.pair", Label: "Episode relationship", Value: strings.ReplaceAll(pair, "_", " "), Source: "episode pairing"},
-		{ID: "case.outcome", Label: "Reconciliation result", Value: strings.ReplaceAll(overall, "_", " "), Source: "reconciliation v4"},
+		{ID: "case.outcome", Label: "Reconciliation result", Value: strings.ReplaceAll(overall, "_", " "), Source: "stored reconciliation result"},
 	}
 	required := []string{"case.pair", "case.outcome"}
-	for _, cmp := range comparisons {
-		if cmp.Category != "FINANCIAL" {
-			continue
-		}
-		value := ""
-		if cmp.EOBValue != "" && cmp.BillValue != "" {
-			value = fmt.Sprintf("EOB %s; bill %s; %s", cmp.EOBValue, cmp.BillValue, strings.ReplaceAll(cmp.Status, "_", " "))
-		} else if cmp.EOBValue != "" {
-			value = "EOB " + cmp.EOBValue
-		} else if cmp.BillValue != "" {
-			value = "Bill " + cmp.BillValue
-		}
-		if value == "" {
-			continue
-		}
-		id := "comparison." + cmp.Key
-		facts = append(facts, explanationFact{ID: id, Label: cmp.Label, Value: value, Source: cmp.Rationale})
-		if cmp.Status == "MISMATCH" || cmp.Status == "INSUFFICIENT_INFORMATION" {
-			required = append(required, id)
+	canCompare := pair == "LIKELY_SAME_EPISODE" || pair == "POSSIBLE_MATCH"
+	if canCompare {
+		for _, cmp := range comparisons {
+			if cmp.Category != "FINANCIAL" && cmp.Key != "provider_name" && cmp.Key != "service_date" {
+				continue
+			}
+			parts := []string{}
+			if cmp.EOBValue != "" {
+				parts = append(parts, "EOB "+cmp.EOBValue)
+			}
+			if cmp.BillValue != "" {
+				parts = append(parts, "Bill "+cmp.BillValue)
+			}
+			parts = append(parts, strings.ReplaceAll(cmp.Status, "_", " "))
+			// For single-document ledger checks, expose the already recorded equation,
+			// not a new arithmetic computation by the explanation layer.
+			if cmp.Key == "bill_ledger_equation" && cmp.BillEvidence != "" {
+				parts = append(parts, cmp.BillEvidence)
+			}
+			if cmp.Key == "eob_ledger_equation" && cmp.EOBEvidence != "" {
+				parts = append(parts, cmp.EOBEvidence)
+			}
+			if cmp.Rationale != "" {
+				parts = append(parts, cmp.Rationale)
+			}
+			id := "comparison." + cmp.Key
+			facts = append(facts, explanationFact{ID: id, Label: cmp.Label, Value: strings.Join(parts, "; "), Source: "stored reconciliation comparison"})
+			if cmp.Category == "FINANCIAL" && (cmp.Key == "patient_balance" || cmp.Status == "MISMATCH" || cmp.Status == "INSUFFICIENT_INFORMATION") {
+				required = append(required, id)
+			}
 		}
 	}
 	actions := []explanationAction{}
@@ -1091,7 +1159,65 @@ func (s *Server) getReconciliationE2EScenarioPlainLanguageExplanation(c *gin.Con
 	for _, a := range actions {
 		x.AllowedActionIDs = append(x.AllowedActionIDs, a.ID)
 	}
-	out := deterministicExplanation(x)
-	m := evaluateExplanation(x, out)
-	c.JSON(200, gin.H{"run_id": runID, "scenario_key": scenarioKey, "method": "DETERMINISTIC_V1", "output": out, "metrics": gin.H{"evidence_support_rate": m.EvidenceSupportRate, "required_fact_coverage": m.RequiredFactCoverage, "unsupported_claim_rate": m.UnsupportedClaimRate, "numeric_grounding_rate": m.NumericGroundingRate, "readability_grade": m.ReadabilityGrade}})
+	return x
+}
+
+// Demo-only safeguards. The frozen research evaluator is deliberately unchanged.
+// Reference and numeric checks are not proof of semantic factual correctness.
+func validatePrototypeExplanation(x explanationCase, out *explanationOutput) error {
+	if strings.TrimSpace(out.Headline) == "" || strings.TrimSpace(out.Summary) == "" || len(out.KeyPoints) == 0 {
+		return fmt.Errorf("missing explanation content")
+	}
+	allowed := map[string]string{}
+	for _, a := range x.Context.Actions {
+		allowed[a.ID] = a.Text
+	}
+	for i := range out.NextSteps {
+		text, ok := allowed[out.NextSteps[i].ActionID]
+		if !ok {
+			return fmt.Errorf("unknown next action")
+		}
+		out.NextSteps[i].Text = text
+	}
+	if len(out.NextSteps) == 0 && len(x.AllowedActionIDs) > 0 {
+		return fmt.Errorf("missing approved next action")
+	}
+	out.Caveat = "This is document-based administrative guidance, not medical, legal, insurance-coverage, or debt advice."
+	m := evaluateExplanation(x, *out)
+	if m.UnsupportedClaimRate != 0 {
+		return fmt.Errorf("invalid evidence references")
+	}
+	if m.RequiredFactCoverage != 1 {
+		return fmt.Errorf("required evidence was omitted")
+	}
+	// Treat equivalent numeric spellings (210 and 210.00) alike for this guard.
+	// The displayed metrics still use the original frozen evaluator.
+	allowedNumbers := map[string]bool{}
+	for _, f := range x.Context.Facts {
+		for _, n := range prototypeNumericTokens(f.Value) {
+			allowedNumbers[prototypeNumberKey(n)] = true
+		}
+	}
+	for _, n := range prototypeNumericTokens(renderExplanation(*out)) {
+		if !allowedNumbers[prototypeNumberKey(n)] {
+			return fmt.Errorf("number not present in supplied evidence")
+		}
+	}
+	return nil
+}
+
+var prototypeISODate = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}\b`)
+
+func prototypeNumericTokens(text string) []string {
+	return numericTokens(prototypeISODate.ReplaceAllStringFunc(text, func(date string) string { return strings.ReplaceAll(date, "-", " ") }))
+}
+
+func prototypeNumberKey(n string) string {
+	if v, err := strconv.ParseFloat(n, 64); err == nil {
+		if v == 0 {
+			return "0"
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	}
+	return n
 }
